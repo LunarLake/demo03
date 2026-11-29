@@ -45,7 +45,7 @@
 | AC-25 | 申诉成立 | 撤销扣分，单元不恢复 | `CreditAndAppealIntegrationTest.appealRevokeRestoresScore`（分数回到 100、slot 仍为 0 条、状态仍是超时释放） | ✅ |
 | AC-26 | 篡改 MQTT 消息 HMAC | 设备丢弃 | `MqttRoundTripTest.tamperedHmacIsRejected`、`MqttEnvelopeTest.tamperAnyFieldIsDetected` | ✅ |
 | AC-27 | 伪造 `reservationId` 的开锁指令 | 设备丢弃 | `MqttRoundTripTest.boundToDisplayedReservation` | ✅ |
-| AC-28 | 断网 2 分钟后重连 | 按 snapshot 版本重绘屏幕，不执行积压指令 | 需真实断连演练；retained 语义已在本机 Mosquitto 验证 | ⚪ |
+| AC-28 | 断网 2 分钟后重连 | 两项订阅和有效快照齐备后恢复屏幕，不执行积压指令 | 固件就绪状态有离线测试，真板重连待验收 | ⚪ |
 | AC-29 | 日志保留 | 7 天前的 `t_log` 与 `t_audit_log` 被清理 | `LogRotationJobTest.rotatesSevenDaysBack` | ✅ |
 | AC-30 | 非 ADMIN 访问规则配置 | 重定向，不泄露参数 | `WebPagesSmokeTest.nonAdminCannotOpenRuleConfig` | ✅ |
 
@@ -57,8 +57,7 @@
 快照解析；retained 的发布与"新订阅者立即补发"已在 2026-11-24 用本机 Mosquitto 实测通过
 （步骤见 `deploy/mosquitto/README.md` 第 2.3 节）。
 
-仍缺的是**设备侧**行为：断连期间不执行积压指令、重连后按快照重绘。这需要硬件到场后
-人为拔网演练，故仍记为未覆盖。
+固件宿主测试 `PcTest/net_state_test.c` 覆盖订阅确认、冷启动等待实时签名快照，以及重连等待本连接的有效快照。需用真 Broker 和 STM32 确认断连期间不会执行积压指令，重连就绪后按当时的预约重绘屏幕。
 
 ## 手工验收清单（依赖人/硬件，脚本无法替代）
 
@@ -67,6 +66,9 @@
 | 移动端可用性 | 手机浏览器打开 `/reservation/board` | 侧边栏可抽屉开合、格子可点、底栏不遮挡内容、横向不撑破布局 |
 | 首次操作时长 | 新用户从登录到提交第一笔预约 | ≤ 3 分钟（P8-T04） |
 | 真机开锁 | 接 STM32 + 电控锁，`mode=mqtt` | 签到后锁动作 3 秒；断网时页面提示离线 |
+| OLED 空闲与预告 | 在绑定设备的房间批准当天下一场，分别观察房间空闲和当前有预约时的屏幕 | 空闲时显示 `RESERVED`、起止时间和距开始分钟数。当前预约优先，下一场开始前不显示其签到码 |
+| OLED 签到窗口 | 观察一笔 15 分钟预约，使用默认 5 分钟签到窗口。从开始等到签到截止，另选一场在窗口内签到 | `code left` 起始约 `5:00`，截止后本地清码。另一场签到成功后，屏幕切为使用倒计时，最后 5 分钟显示 `ENDING` |
+| OLED 冷启动与重连 | 启动设备并查看串口，在测试时段断开并恢复设备网络 | 等待有效快照时可显示 `NO LINK`。冷启动从实时签名快照授时，两项订阅确认后才进入 `READY` 并恢复当前显示 |
 | 返听演示 | 按 `docs/demo.md` 走一遍 | 5 分钟内讲完主链路 |
 
 ## 复现命令

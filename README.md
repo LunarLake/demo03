@@ -308,20 +308,24 @@ cd D:\code\WebHardware\Overall\Tools
 python fw.py cycle 30     # 编译 + 烧录 + 抓 30 秒串口
 ```
 
-**烧完的正常串口**（上电到就绪约 9 秒）：
+**烧完的正常串口**（就绪时间取决于联网、订阅与快照到达时间）：
 
 ```
 [BOOT] HMAC selftest ... PASS
 [ESP ] state -> AT / WIFI / TCP
 [NET ] CONNACK ok
+[NET ] SUBSCRIBE sent
 [NET ] time synced: 2026-11-27T21:40:32
 [NET ] SCREEN status=FREE
 [NET ] READY
 [ALIVE] t=15s esp=READY net=READY
 ```
 
-**屏幕六态**：`NO LINK`（没连上）/ `WAITING`（连上但没快照）/ `FREE` / `RESERVED`
-/ `CHECK IN`（窗口内，显示 4 位码）/ `IN USE` / `ENDING`（最后 5 分钟）。
+**OLED 定义了七种显示状态。** 业务就绪前显示 `NO LINK`。当前固件在确认 `snapshot` 和 `cmd` 两项订阅并收到有效快照后才进入就绪，因此正常启动通常跳过显示层的 `WAITING`。
+
+就绪后，空闲显示 `FREE` 和设备时钟。有当天将开始的已通过预约时，空闲屏预告下一场，显示 `RESERVED`、起止时间和距开始的分钟数。到签到窗口才显示 `CHECK IN`、四位码和签到剩余时间。签到后显示 `IN USE`、预约号和剩余使用时间，剩余时间不超过 5 分钟时切到 `ENDING`。
+
+签到窗口从预约开始算起，到「开始时间 + 配置的窗口（默认 5 分钟）」和「预约结束」两者中较早的时刻截止。OLED 按 `checkinDeadline` 本地清码。完整字段表、切换示例和 `NO LINK` 排查见 [使用说明书 §5.2](docs/系统使用说明书.md#52-屏幕状态) 和 [§7](docs/系统使用说明书.md#7-故障排查)。
 
 > 固件里的 `APP_BROKER_HOST` 是**编译期常量**。热点重连后电脑 IP 变了就必须改
 > `App/app_config.h` 并重新烧录——这是现场最容易翻车的一步。
@@ -346,7 +350,7 @@ mysql -u root -p db02 < sql/init-demo.sql
 | 门禁显示离线、开门被拒 | Broker 未连上或设备无心跳 | 见 [deploy/mosquitto/README.md](deploy/mosquitto/README.md)；预约/签到等业务不受影响 |
 | 原生 Mosquitto 报 `Address in use` | 安装包自建的服务占着 1883 | 见 [deploy/mosquitto/README.md](deploy/mosquitto/README.md) 第 2.2 节 |
 | 设备回执全是 `ERR_HMAC` | 固件里的密钥与 `t_device.secret` 不一致 | 两边逐字节对齐（UTF-8） |
-| 开锁指令全是 `ERR_EXPIRED` | 设备时钟偏差超过 TTL（30 秒） | 设备侧 NTP 校时，时区固定东八区 |
+| 开锁指令全是 `ERR_EXPIRED` | 指令过期，或设备时钟领先服务端 | 核对服务端时钟与设备串口授时记录。服务端时间回拨后，重启板子并等待实时签名快照重新授时 |
 
 ## 5. 页面清单
 
