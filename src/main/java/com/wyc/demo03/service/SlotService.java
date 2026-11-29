@@ -3,11 +3,8 @@ package com.wyc.demo03.service;
 import com.wyc.demo03.domain.SlotUnit;
 import com.wyc.demo03.entity.ReservationSlot;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * 房间单元占用。
@@ -37,10 +34,4 @@ public interface SlotService {
 
     /** 释放某预约的全部占用；无占用时静默返回（幂等）。 */
     void release(Long reservationId);
-
-    /** 某房间某日已占用的单元序号。 */
-    Set<Integer> occupiedIndexes(Long roomId, LocalDate date);
-
-    /** 某日全部房间的占用情况：roomId → 单元序号集合。 */
-    Map<Long, Set<Integer>> occupiedByRoom(LocalDate date);
 }

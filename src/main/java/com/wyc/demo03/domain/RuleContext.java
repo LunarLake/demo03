@@ -7,7 +7,6 @@ package com.wyc.demo03.domain;
  * 不需要为了测一条规则去搭数据库。
  *
  * @param role              申请人角色
- * @param roomAvailable     房间存在且非维护
  * @param slotCheck         单元规则校验结果（对齐/时长/开放时段/提前天数）
  * @param slotOccupied      目标单元是否已被别的有效预约占用
  * @param attendeeCount     参会人数
@@ -20,7 +19,6 @@ package com.wyc.demo03.domain;
  */
 public record RuleContext(
         String role,
-        boolean roomAvailable,
         SlotCheck slotCheck,
         boolean slotOccupied,
         int attendeeCount,
@@ -31,11 +29,6 @@ public record RuleContext(
         int autoPassToday,
         int units
 ) {
-
-    /** 是否教师申请。 */
-    public boolean teacher() {
-        return "TEACHER".equals(role);
-    }
 
     /** 本次时长（分钟）。 */
     public int durationMinutes(int unitMinutes) {

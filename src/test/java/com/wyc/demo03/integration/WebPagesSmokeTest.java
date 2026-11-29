@@ -115,10 +115,12 @@ class WebPagesSmokeTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString(
                         "/reservation/check-in/" + created.reservationId())))
-                // 签到码是「到场凭证」，网页不得展示（只在门禁屏幕或无设备时的服务端日志出现）
-                .andExpect(content().string(org.hamcrest.Matchers.not(
-                        org.hamcrest.Matchers.containsString(
-                                String.valueOf(created.checkInCode())))));
+                // 签到码列只显示占位提示，不再渲染码本身。
+                // 这里不拿随机码做 containsString 反断言：四位数字很容易撞上页面里的
+                // 日期/编号（例如码恰好是 2026），会把这条用例变成偶发失败。
+                // "页面绝不出现码"这条性质由 TemplateRenderingTest.myReservationsNeverRendersCheckInCode
+                // 用固定值钉住。
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("门禁屏幕")));
     }
 
     @Test

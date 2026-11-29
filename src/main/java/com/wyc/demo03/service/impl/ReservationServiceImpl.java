@@ -137,7 +137,6 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
 
         RuleContext ctx = new RuleContext(
                 role,
-                true,
                 slotCheck,
                 !occupied.isEmpty(),
                 attendee,

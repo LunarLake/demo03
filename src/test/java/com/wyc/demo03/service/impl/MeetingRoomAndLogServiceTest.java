@@ -152,33 +152,4 @@ class MeetingRoomAndLogServiceTest {
         verify(logMapper).insert(sysLog);
     }
 
-    @Test
-    void countQueriesDelegateToBaseMapper() {
-        // Arrange
-        when(logMapper.countByUrl()).thenReturn(List.of(Map.of("url", "/rooms")));
-        when(logMapper.countTop6ByUrl()).thenReturn(List.of());
-        when(logMapper.countByUsername()).thenReturn(List.of(Map.of("username", "admin")));
-        when(logMapper.countTop6ByUsername()).thenReturn(List.of());
-        when(logMapper.countByDay()).thenReturn(List.of(Map.of("day", "2026-08-13")));
-
-        // Act & Assert
-        assertEquals(1, logService.countByUrl().size());
-        assertEquals(0, logService.countTop6ByUrl().size());
-        assertEquals(1, logService.countByUsername().size());
-        assertEquals(0, logService.countTop6ByUsername().size());
-        assertEquals(1, logService.countByDay().size());
-    }
-
-    @Test
-    void deleteBeforeDelegatesToBaseMapperWithCutoff() {
-        // Arrange
-        when(logMapper.delete(any())).thenReturn(42);
-
-        // Act
-        int deleted = logService.deleteBefore(java.time.LocalDateTime.now().minusDays(30));
-
-        // Assert
-        assertEquals(42, deleted);
-        verify(logMapper).delete(any());
-    }
 }

@@ -28,7 +28,7 @@ class RuleEngineTest {
     }
 
     private RuleContext ctx(int credit, int units) {
-        return new RuleContext("STUDENT", true, SlotCheck.ok(), false,
+        return new RuleContext("STUDENT", SlotCheck.ok(), false,
                 3, 6, null, credit, false, 0, units);
     }
 
@@ -80,7 +80,7 @@ class RuleEngineTest {
 
     /** 带人数/用途的上下文，用于验证规则之间的优先级。 */
     private RuleContext ctx(int credit, int units, int attendee, String purpose) {
-        return new RuleContext("STUDENT", true, SlotCheck.ok(), false,
+        return new RuleContext("STUDENT", SlotCheck.ok(), false,
                 attendee, 6, purpose, credit, false, 0, units);
     }
 

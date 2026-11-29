@@ -24,16 +24,7 @@ public enum DecisionPath {
     MANUAL_REJECTED("人工拒绝"),
 
     /** 教师预约：单元无冲突时自动通过。 */
-    TEACHER_AUTO("教师自动通过"),
-
-    /** 申诉成立后按剩余单元重建的预约。 */
-    APPEAL_REBUILD("申诉后重建"),
-
-    /**
-     * v1 迁移过来的历史数据。v1 没有规则引擎，无法还原当时的判定依据，
-     * 因此不做语义臆测，统一标记为 LEGACY。
-     */
-    LEGACY("历史数据");
+    TEACHER_AUTO("教师自动通过");
 
     private final String label;
 

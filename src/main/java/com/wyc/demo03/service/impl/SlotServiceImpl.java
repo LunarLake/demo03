@@ -13,10 +13,8 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 @Service
@@ -83,23 +81,5 @@ public class SlotServiceImpl implements SlotService {
         if (reservationId != null) {
             slotMapper.deleteByReservationId(reservationId);
         }
-    }
-
-    @Override
-    public Set<Integer> occupiedIndexes(Long roomId, LocalDate date) {
-        Set<Integer> indexes = new HashSet<>();
-        for (ReservationSlot slot : slotMapper.findByRoomAndDate(roomId, date)) {
-            indexes.add(slot.getSlotIndex());
-        }
-        return indexes;
-    }
-
-    @Override
-    public Map<Long, Set<Integer>> occupiedByRoom(LocalDate date) {
-        Map<Long, Set<Integer>> map = new HashMap<>();
-        for (ReservationSlot slot : slotMapper.findByDate(date)) {
-            map.computeIfAbsent(slot.getRoomId(), k -> new HashSet<>()).add(slot.getSlotIndex());
-        }
-        return map;
     }
 }
