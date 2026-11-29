@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -129,7 +130,7 @@ class ReservationServiceImplTest {
         lenient().when(slotService.findOccupied(anyLong(), anyList())).thenReturn(List.of());
         lenient().when(creditService.scoreOf(anyLong())).thenReturn(100);
         lenient().when(checkinCodeService.issue(anyLong())).thenReturn("1234");
-        lenient().when(meetingRoomService.getById(1L)).thenReturn(room);
+        lenient().when(meetingRoomService.getByIdForUpdate(1L)).thenReturn(room);
     }
 
     // ==================== 辅助 ====================
@@ -150,7 +151,8 @@ class ReservationServiceImplTest {
     }
 
     private void stubExisting(Reservation r) {
-        when(reservationMapper.selectById(r.getId())).thenReturn(r);
+        lenient().when(reservationMapper.selectById(r.getId())).thenReturn(r);
+        lenient().when(reservationMapper.findByIdForUpdate(r.getId())).thenReturn(r);
     }
 
     private static Reservation reservationWithStatus(long id, int status, LocalDateTime start) {
@@ -173,7 +175,7 @@ class ReservationServiceImplTest {
 
         @Test
         void roomNotFound() {
-            when(meetingRoomService.getById(1L)).thenReturn(null);
+            when(meetingRoomService.getByIdForUpdate(1L)).thenReturn(null);
             var result = service.submit(tomorrow(), 7L, "STUDENT");
             assertFalse(result.accepted());
             assertEquals("room_not_found", result.errorCode());
@@ -261,6 +263,28 @@ class ReservationServiceImplTest {
             var result = service.submit(tomorrow(), 7L, "STUDENT");
             assertEquals(ReservationStatus.PENDING, result.status());
             assertTrue(result.message().contains("自动通过笔数"));
+        }
+
+        @Test
+        @DisplayName("首次普通查询前锁定提交人，跨午夜仍用同一个时刻计入当日额度")
+        void submissionTimeAndQuotaUseTheSameDay() {
+            LocalDateTime submittedAt = T0.toLocalDate().atTime(23, 59, 59);
+            clock.set(submittedAt);
+            when(creditService.scoreOf(7L)).thenAnswer(invocation -> {
+                clock.set(submittedAt.plusSeconds(2));
+                return 100;
+            });
+
+            assertEquals(ReservationStatus.APPROVED, service.submit(tomorrow(), 7L, "STUDENT").status());
+
+            var queryOrder = inOrder(userMapper, meetingRoomService, reservationMapper);
+            queryOrder.verify(userMapper).lockById(7L);
+            queryOrder.verify(meetingRoomService).getByIdForUpdate(1L);
+            queryOrder.verify(reservationMapper).countAutoPassOnDate(7L,
+                    T0.toLocalDate().atStartOfDay(), T0.toLocalDate().plusDays(1).atStartOfDay());
+            ArgumentCaptor<Reservation> inserted = ArgumentCaptor.forClass(Reservation.class);
+            queryOrder.verify(reservationMapper).insert(inserted.capture());
+            assertEquals(submittedAt, inserted.getValue().getCreatedAt());
         }
 
         @Test
@@ -370,6 +394,7 @@ class ReservationServiceImplTest {
         void cannotOverrideStarted() {
             // 已经开始：开始时刻早于当前时间
             Reservation other = reservationWithStatus(50L, 1, T0.minusMinutes(30));
+            other.setUserId(8L);
             when(slotService.findOccupied(anyLong(), anyList()))
                     .thenReturn(List.of(ReservationSlot.of(50L, 1L, T0.toLocalDate(), 2)));
             when(reservationMapper.findByIds(anyList())).thenReturn(List.of(other));
@@ -460,9 +485,77 @@ class ReservationServiceImplTest {
         }
 
         @Test
+        void cannotApproveWhenStartTimeIsReachedWaitingForRoom() {
+            LocalDateTime start = T0.plusMinutes(15);
+            stubExisting(reservationWithStatus(1L, ReservationStatus.PENDING.code(), start));
+            when(meetingRoomService.getByIdForUpdate(1L)).thenAnswer(invocation -> {
+                clock.set(start);
+                return room;
+            });
+
+            assertEquals("expired", service.approve(1L, 9L).errorCode());
+            verifyNoApprovalWrites();
+        }
+
+        @Test
+        void cannotApproveWhenRoomWasDeleted() {
+            stubExisting(reservationWithStatus(1L, ReservationStatus.PENDING.code(), T0.plusHours(2)));
+            when(meetingRoomService.getByIdForUpdate(1L)).thenReturn(null);
+
+            assertEquals("room_not_found", service.approve(1L, 9L).errorCode());
+            verifyNoApprovalWrites();
+        }
+
+        @Test
+        void cannotApproveWhenRoomIsUnderMaintenance() {
+            room.setRoomStatus(1);
+            stubExisting(reservationWithStatus(1L, ReservationStatus.PENDING.code(), T0.plusHours(2)));
+
+            assertEquals("room_maintenance", service.approve(1L, 9L).errorCode());
+            verifyNoApprovalWrites();
+        }
+
+        @Test
+        void cannotApproveAfterRoomCapacityWasReduced() {
+            Reservation pending = reservationWithStatus(1L, ReservationStatus.PENDING.code(), T0.plusHours(2));
+            pending.setAttendeeCount(6);
+            room.setCapacity(4);
+            stubExisting(pending);
+
+            assertEquals("over_capacity", service.approve(1L, 9L).errorCode());
+            verifyNoApprovalWrites();
+        }
+
+        @Test
+        void cannotApproveWhenRoomCapacityIsUnknown() {
+            room.setCapacity(null);
+            stubExisting(reservationWithStatus(1L, ReservationStatus.PENDING.code(), T0.plusHours(2)));
+
+            assertEquals("over_capacity", service.approve(1L, 9L).errorCode());
+            verifyNoApprovalWrites();
+        }
+
+        @Test
+        void cannotApproveWhenAttendeeCountIsInvalid() {
+            Reservation pending = reservationWithStatus(1L, ReservationStatus.PENDING.code(), T0.plusHours(2));
+            pending.setAttendeeCount(0);
+            stubExisting(pending);
+
+            assertEquals("invalid_attendee_count", service.approve(1L, 9L).errorCode());
+            verifyNoApprovalWrites();
+        }
+
+        private void verifyNoApprovalWrites() {
+            verify(reservationMapper, never()).transit(anyLong(), anyInt(), anyInt(), any(), any(), any());
+            verify(slotService, never()).occupy(anyLong(), anyLong(), anyList());
+            verify(checkinCodeService, never()).issue(anyLong());
+        }
+
+        @Test
         @DisplayName("批准成功：迁移状态、记录审核人、占用单元、签发码")
         void approvesAndOccupies() {
             Reservation pending = reservationWithStatus(1L, ReservationStatus.PENDING.code(), T0.plusHours(2));
+            pending.setAttendeeCount(room.getCapacity());
             stubExisting(pending);
             when(reservationMapper.transit(anyLong(), anyInt(), anyInt(), any(), any(), any())).thenReturn(1);
 
@@ -604,6 +697,7 @@ class ReservationServiceImplTest {
 
             assertEquals("success", service.checkIn(1L, 7L, "1234", "127.0.0.1"));
             verify(attendanceRecordService).save(any());
+            verify(checkinCodeService).revoke(1L);
         }
 
         @Test
@@ -659,7 +753,7 @@ class ReservationServiceImplTest {
             // 第一次读用于前置校验（APPROVED），抢占失败后回查时对方已改成 CHECKED_IN
             Reservation second = approvedAt(T0.minusMinutes(1));
             second.setReservationStatus(ReservationStatus.CHECKED_IN.code());
-            when(reservationMapper.selectById(1L)).thenReturn(approvedAt(T0.minusMinutes(1)), second);
+            when(reservationMapper.findByIdForUpdate(1L)).thenReturn(approvedAt(T0.minusMinutes(1)), second);
             when(checkinCodeService.verify(1L, "1234")).thenReturn(true);
             when(reservationMapper.transit(anyLong(), anyInt(), anyInt(), any(), any(), any())).thenReturn(0);
 
@@ -673,7 +767,7 @@ class ReservationServiceImplTest {
             clock.set(T0);
             Reservation released = approvedAt(T0.minusMinutes(1));
             released.setReservationStatus(ReservationStatus.TIMEOUT_RELEASED.code());
-            when(reservationMapper.selectById(1L)).thenReturn(approvedAt(T0.minusMinutes(1)), released);
+            when(reservationMapper.findByIdForUpdate(1L)).thenReturn(approvedAt(T0.minusMinutes(1)), released);
             when(checkinCodeService.verify(1L, "1234")).thenReturn(true);
             when(reservationMapper.transit(anyLong(), anyInt(), anyInt(), any(), any(), any())).thenReturn(0);
 
@@ -715,7 +809,7 @@ class ReservationServiceImplTest {
         @Test
         void releaseNoShowReleasesSlotsAndRevokesCode() {
             Reservation r = reservationWithStatus(1L, ReservationStatus.APPROVED.code(), T0.minusMinutes(10));
-            when(reservationMapper.findCheckinOverdue(T0.minusMinutes(5))).thenReturn(List.of(r));
+            when(reservationMapper.findCheckinOverdue(T0.minusMinutes(5), T0)).thenReturn(List.of(r));
             when(reservationMapper.transit(anyLong(), anyInt(), anyInt(), any(), any(), any())).thenReturn(1);
 
             assertEquals(1, service.releaseNoShow(T0));
@@ -730,7 +824,7 @@ class ReservationServiceImplTest {
         @Test
         void releaseNoShowSkipsWhenTransitionLoses() {
             Reservation r = reservationWithStatus(1L, ReservationStatus.APPROVED.code(), T0.minusMinutes(10));
-            when(reservationMapper.findCheckinOverdue(any())).thenReturn(List.of(r));
+            when(reservationMapper.findCheckinOverdue(any(), any())).thenReturn(List.of(r));
             when(reservationMapper.transit(anyLong(), anyInt(), anyInt(), any(), any(), any())).thenReturn(0);
 
             assertEquals(0, service.releaseNoShow(T0));
@@ -738,14 +832,13 @@ class ReservationServiceImplTest {
         }
 
         @Test
-        void finishExpiredEndsBothApprovedAndCheckedIn() {
-            Reservation a = reservationWithStatus(1L, ReservationStatus.APPROVED.code(), T0.minusHours(2));
-            Reservation b = reservationWithStatus(2L, ReservationStatus.CHECKED_IN.code(), T0.minusHours(2));
-            when(reservationMapper.findToFinish(T0)).thenReturn(List.of(a, b));
-            when(reservationMapper.transit(anyLong(), anyInt(), anyInt(), any(), any(), any())).thenReturn(1);
+        void finishExpiredEndsCheckedIn() {
+            Reservation r = reservationWithStatus(2L, ReservationStatus.CHECKED_IN.code(), T0.minusHours(2));
+            when(reservationMapper.findToFinish(T0)).thenReturn(List.of(r));
+            when(reservationMapper.transit(2L, ReservationStatus.CHECKED_IN.code(),
+                    ReservationStatus.FINISHED.code(), null, null, T0)).thenReturn(1);
 
-            assertEquals(2, service.finishExpired(T0));
-            verify(slotService).release(1L);
+            assertEquals(1, service.finishExpired(T0));
             verify(slotService).release(2L);
         }
 

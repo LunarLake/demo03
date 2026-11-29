@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 真实 MQTT 链路（进程内总线）下的签到与开门。
  *
- * <p>与 {@link AccessFlowIntegrationTest} 的区别：那边用 `LogDoorController`（直接回 ACKED），
+ * <p>与 {@link AccessFlowIntegrationTest} 的区别：那边用 {@code LogDoorController} 记录模拟指令，
  * 这边把 {@code app.door.mode} 切成 {@code mqtt}，让指令真正走一遍
  * "信封 + HMAC → 模拟器五步校验 → 回执 → 服务端结算"。
  *
@@ -42,6 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(properties = {
         "app.door.mode=mqtt",
         "app.mqtt.mode=inprocess",
+        // 用例在回滚事务内手动推送快照，后台线程看不到这些测试预约。
+        "app.mqtt.screen-refresh-interval-ms=600000",
         "app.simulator.enabled=true",
         "app.simulator.device-code=ROOM-A-01",
         "app.simulator.secret=demo-secret-room-a-please-change",
@@ -121,6 +123,9 @@ class MqttAccessIntegrationTest {
         var unlock = accessService.openAfterCheckIn(r.getId(), student.getId(), "127.0.0.1");
         assertTrue(unlock.granted(), "应已授权下发");
         assertTrue(unlock.acknowledged(), "进程内总线同步回执，应已 ACKED");
+        assertEquals(r.getId(), simulator.displayedReservationId());
+        assertTrue(simulator.lastSnapshotPayload().contains("status=CHECKED_IN"));
+        assertFalse(simulator.lastSnapshotPayload().contains("code="));
 
         List<DeviceCommand> cmds = commands(r.getId());
         assertEquals(1, cmds.size());
@@ -146,6 +151,8 @@ class MqttAccessIntegrationTest {
     void futureApprovalDoesNotStealScreen() {
         Reservation a = insertApprovedNow();
         reservationService.checkIn(a.getId(), student.getId(), "4321", "127.0.0.1");
+        // 此测试整条链路在回滚事务内，主动建立初始屏幕状态。
+        deviceNotifier.refresh(1L);
         assertEquals(a.getId(), simulator.displayedReservationId(), "签到后屏幕应绑定 A");
 
         // 批准同房间明天上午的 B（自动通过）
@@ -165,6 +172,8 @@ class MqttAccessIntegrationTest {
     void cancelFutureReservationKeepsScreen() {
         Reservation a = insertApprovedNow();
         reservationService.checkIn(a.getId(), student.getId(), "4321", "127.0.0.1");
+        // 此测试整条链路在回滚事务内，主动建立初始屏幕状态。
+        deviceNotifier.refresh(1L);
         Reservation b = insertFutureApproved();
 
         assertEquals("success", reservationService.cancel(b.getId(), student.getId()));

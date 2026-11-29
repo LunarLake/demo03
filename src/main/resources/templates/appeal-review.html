@@ -9,6 +9,9 @@
       <th:block th:replace="~{fragments/header :: header('申诉复核')}"></th:block>
       <section class="container-fluid py-4 px-3 px-md-4">
         <div th:replace="~{fragments/ui :: alert}"></div>
+        <p th:if="${failedAppealId != null}" class="small">
+          <a th:href="|#appeal-${failedAppealId}|" th:text="|查看工单 #${failedAppealId}|"></a>
+        </p>
 
         <div
           th:if="${overdue > 0}"
@@ -17,8 +20,8 @@
         ></div>
 
         <div class="alert alert-light border small">
-          <b>复核规则：</b>复核人不得是申请人本人，也不得是原审核人（系统会拦）。
-          申诉成立只撤销信用扣分，<b>不会恢复已释放的时段</b>。
+          复核须由未参与原处理的其他管理员办理。信用扣分工单选「申诉成立」会撤销该笔扣分。
+          信用扣分工单的「部分成立」与预约工单的复核仅记录结论。
         </div>
 
         <div class="card summary-card">
@@ -34,13 +37,14 @@
                     <th>申请人</th>
                     <th>对象</th>
                     <th>申诉说明</th>
+                    <th>凭证</th>
                     <th>原处理依据</th>
                     <th>应办结</th>
                     <th class="ui-minw-260">复核</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr th:each="a : ${pending}">
+                  <tr th:each="a : ${pending}" th:id="|appeal-${a['id']}|">
                     <td
                       class="small text-nowrap"
                       th:text="${#temporals.format(a['created_at'], 'MM-dd HH:mm')}"
@@ -51,6 +55,7 @@
                       <span class="text-muted" th:text="'#' + ${a['target_id']}"></span>
                     </td>
                     <td class="small" th:text="${a['reason']}"></td>
+                    <td class="small text-break" th:text="${a['evidence'] ?: '—'}"></td>
                     <td class="small text-muted" th:text="${a['original_decision']}"></td>
                     <td class="small text-nowrap" th:text="${#temporals.format(a['due_at'], 'MM-dd HH:mm')}"></td>
                     <td>
@@ -78,7 +83,7 @@
                     </td>
                   </tr>
                   <tr th:if="${#lists.isEmpty(pending)}">
-                    <td colspan="7" class="ui-empty-cell">
+                    <td colspan="8" class="ui-empty-cell">
                       <i class="bi bi-inbox" aria-hidden="true"></i>
                       没有待复核工单
                     </td>
@@ -101,16 +106,21 @@
                     <th>办结</th>
                     <th>申请人</th>
                     <th>对象</th>
+                    <th>凭证</th>
                     <th>结论</th>
                     <th>复核人</th>
                     <th>意见</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr th:each="a : ${decided}">
+                  <tr th:each="a : ${decided}" th:id="|appeal-${a['id']}|">
                     <td class="small text-nowrap" th:text="${#temporals.format(a['decided_at'], 'MM-dd HH:mm')}"></td>
                     <td class="small" th:text="${a['applicantName']}"></td>
-                    <td class="small" th:text="${a['target_type']} + ' #' + ${a['target_id']}"></td>
+                    <td class="small">
+                      <span th:text="${a['target_type'] == 'CREDIT'} ? '信用扣分' : '预约'"></span>
+                      <span class="text-muted" th:text="'#' + ${a['target_id']}"></span>
+                    </td>
+                    <td class="small text-break" th:text="${a['evidence'] ?: '—'}"></td>
                     <td>
                       <span th:if="${a['status'] == 'UPHELD'}" class="badge bg-secondary">维持原判</span>
                       <span th:if="${a['status'] == 'REVOKED'}" class="badge bg-success">申诉成立</span>
@@ -120,7 +130,7 @@
                     <td class="small text-muted" th:text="${a['review_note']}"></td>
                   </tr>
                   <tr th:if="${#lists.isEmpty(decided)}">
-                    <td colspan="6" class="ui-empty-cell">
+                    <td colspan="7" class="ui-empty-cell">
                       <i class="bi bi-inbox" aria-hidden="true"></i>
                       暂无已办结工单
                     </td>

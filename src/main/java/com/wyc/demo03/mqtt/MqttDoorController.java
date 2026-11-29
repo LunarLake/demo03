@@ -12,6 +12,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
 /**
@@ -34,6 +36,7 @@ public class MqttDoorController implements DoorController {
     private final MqttGateway gateway;
     private final MqttProperties mqttProperties;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     @Override
     public String name() {
@@ -43,22 +46,26 @@ public class MqttDoorController implements DoorController {
     @Override
     public boolean reachable(Device device) {
         // Broker 连着不代表设备在线：设备可能早已掉电，靠心跳看门狗维护 online 标记。
-        // 只看 gateway.isConnected() 会把离线设备的指令一直发到 Broker 里（BUG-012）
+        // 只看 gateway.isReady() 会把离线设备的指令一直发到 Broker 里（BUG-012）
         return device != null
-                && gateway.isConnected()
+                && gateway.isReady()
                 && Integer.valueOf(1).equals(device.getOnline());
     }
 
     @Override
     public DispatchResult dispatch(Device device, DeviceCommand command) {
-        if (device == null || !gateway.isConnected()) {
+        if (device == null || !gateway.isReady()) {
             return DispatchResult.FAILED;
         }
-        MqttEnvelope envelope = build(device, command);
         try {
-            gateway.publish(MqttTopics.cmd(device.getDeviceCode()),
-                    objectMapper.writeValueAsString(envelope),
-                    mqttProperties.getQos(), false);
+            MqttEnvelope envelope = build(device, command);
+            String json = objectMapper.writeValueAsString(envelope);
+            // 校验实际签入信封的秒级有效期，覆盖抢占待投递状态后发生的延迟。
+            if (command.getExpiresAt() == null
+                    || !LocalDateTime.now(clock).isBefore(command.getExpiresAt().withNano(0))) {
+                return DispatchResult.FAILED;
+            }
+            gateway.publish(MqttTopics.cmd(device.getDeviceCode()), json, mqttProperties.getQos(), false);
             log.info("开锁指令已发布：device={} msgId={} expiresAt={}",
                     device.getDeviceCode(), envelope.getMsgId(), envelope.getExpiresAt());
             return DispatchResult.SENT;

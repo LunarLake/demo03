@@ -15,7 +15,11 @@ public class AdminInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         String role = (String) request.getSession().getAttribute("role");
         if (!RoleConstant.ADMIN.equals(role)) {
-            response.sendRedirect("/");
+            if (ApiResponse.matches(request)) {
+                ApiResponse.writeError(response, HttpServletResponse.SC_FORBIDDEN, "当前账号没有管理员权限");
+            } else {
+                response.sendRedirect("/");
+            }
             return false;
         }
         return true;

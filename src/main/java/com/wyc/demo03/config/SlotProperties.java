@@ -4,6 +4,8 @@ import com.wyc.demo03.domain.SlotSchema;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.LocalDateTime;
+
 /**
  * 时段与门禁规则参数（{@code app.slot.*}）。
  *
@@ -43,6 +45,12 @@ public class SlotProperties {
 
     /** 结束前多少分钟提醒，默认 5。 */
     private int remindBeforeMinutes = 5;
+
+    /** 签到窗口在预约开始时开放，截止不晚于预约结束。 */
+    public LocalDateTime checkinDeadline(LocalDateTime start, LocalDateTime end) {
+        LocalDateTime deadline = start.plusMinutes(checkinWindowMinutes);
+        return end != null && end.isBefore(deadline) ? end : deadline;
+    }
 
     /** 自 00:00 起的开放分钟数。 */
     public int openMinuteOfDay() {

@@ -1,5 +1,7 @@
 package com.wyc.demo03.controller;
 
+import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
+import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.User;
 import com.wyc.demo03.service.AttendanceRecordService;
 import com.wyc.demo03.service.LoginAttemptService;
@@ -12,15 +14,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.view.InternalResourceViewResolver;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -64,7 +76,7 @@ class ControllerLayerTest {
                 .thenReturn(com.wyc.demo03.domain.RuleParams.defaults());
         mainController = new MainController(userService, meetingRoomService,
                 attendanceRecordService, reservationService, loginAttemptService);
-        ReservationController reservationController = new ReservationController(reservationService, meetingRoomService, accessService, roomBoardService, ruleConfigService, slotProps);
+        ReservationController reservationController = new ReservationController(reservationService, meetingRoomService, accessService, roomBoardService, ruleConfigService, slotProps, java.time.Clock.systemDefaultZone());
         RoomController roomController = new RoomController(meetingRoomService, reservationService);
         com.wyc.demo03.service.LogService logService = org.mockito.Mockito.mock(com.wyc.demo03.service.LogService.class);
         org.mockito.Mockito.lenient().when(logService.list()).thenReturn(java.util.List.of());
@@ -105,6 +117,71 @@ class ControllerLayerTest {
         mockMvc.perform(get("/rooms"))
                 .andExpect(status().isOk())
                 .andExpect(view().name("rooms"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/room/add", "/room/update"})
+    void roomWritesRejectMalformedCapacity(String path) throws Exception {
+        mockMvc.perform(post(path)
+                        .param("roomName", "会议室")
+                        .param("capacity", "abc")
+                        .param("roomStatus", "0"))
+                .andExpect(redirectedUrl("/rooms"))
+                .andExpect(flash().attribute("info", "会议室表单有无效字段，请检查后重试"));
+        verifyNoInteractions(meetingRoomService);
+    }
+
+    @Test
+    void addRoomShowsValidationMessage() throws Exception {
+        when(meetingRoomService.save(any(MeetingRoom.class)))
+                .thenThrow(new IllegalArgumentException("会议室名称不能为空白"));
+
+        mockMvc.perform(post("/room/add")
+                        .param("roomName", "   ")
+                        .param("capacity", "6")
+                        .param("roomStatus", "0"))
+                .andExpect(redirectedUrl("/rooms"))
+                .andExpect(flash().attribute("info", "会议室名称不能为空白"));
+    }
+
+    @Test
+    void updateRoomShowsMissingRecordMessage() throws Exception {
+        when(meetingRoomService.updateRoom(any(MeetingRoom.class))).thenReturn("not_found");
+
+        mockMvc.perform(post("/room/update")
+                        .param("id", "99")
+                        .param("roomName", "会议室")
+                        .param("capacity", "6")
+                        .param("roomStatus", "0"))
+                .andExpect(redirectedUrl("/rooms"))
+                .andExpect(flash().attribute("info", "会议室不存在或已被删除，请刷新后重试"));
+    }
+
+    @Test
+    void deleteRoomShowsMissingRecordMessage() throws Exception {
+        when(meetingRoomService.deleteRoom(99L)).thenReturn("not_found");
+
+        mockMvc.perform(post("/room/delete/99"))
+                .andExpect(redirectedUrl("/rooms"))
+                .andExpect(flash().attribute("info", "会议室不存在或已被删除，请刷新后重试"));
+    }
+
+    @Test
+    void deleteRoomShowsReservationHistoryMessage() throws Exception {
+        when(meetingRoomService.deleteRoom(99L)).thenReturn("has_history");
+
+        mockMvc.perform(post("/room/delete/99"))
+                .andExpect(redirectedUrl("/rooms"))
+                .andExpect(flash().attribute("info", "该会议室有历史预约，无法删除。如需停止预约，可设为维护中"));
+    }
+
+    @Test
+    void deleteRoomShowsBoundDeviceMessage() throws Exception {
+        when(meetingRoomService.deleteRoom(99L)).thenReturn("has_bound_devices");
+
+        mockMvc.perform(post("/room/delete/99"))
+                .andExpect(redirectedUrl("/rooms"))
+                .andExpect(flash().attribute("info", "该会议室已绑定设备，无法删除。如需停止预约，可设为维护中"));
     }
 
     @Test
@@ -199,17 +276,26 @@ class ControllerLayerTest {
     // ============ 注册流程 ============
 
     @Test
-    void registerActionRejectsMissingCaptcha() throws Exception {
-        // 注册默认关闭（BUG-008）；本用例验证的是"开启后"的校验链
+    void registerActionRejectsWrongCaptchaAndPreservesOnlyEditableDetails() throws Exception {
         org.springframework.test.util.ReflectionTestUtils.setField(mainController, "registrationEnabled", true);
-        mockMvc.perform(post("/registerAction")
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("verityCode", "ABCD");
+
+        mockMvc.perform(post("/registerAction").session(session)
                         .param("username", "newuser")
                         .param("password", "123456")
                         .param("name", "新用户")
+                        .param("email", "newuser@example.org")
                         .param("captcha", "AAAA"))
                 .andExpect(status().isOk())
                 .andExpect(view().name("register"))
-                .andExpect(model().attribute("info", "验证码错误或已失效！"));
+                .andExpect(model().attribute("info", "验证码错误或已失效！"))
+                .andExpect(model().attribute("username", "newuser"))
+                .andExpect(model().attribute("name", "新用户"))
+                .andExpect(model().attribute("email", "newuser@example.org"))
+                .andExpect(model().attributeDoesNotExist("user", "password", "captcha"));
+        assertNull(session.getAttribute("verityCode"));
+        verifyNoInteractions(userService);
     }
 
     @Test
@@ -218,11 +304,85 @@ class ControllerLayerTest {
         mockMvc.perform(post("/registerAction")
                         .param("username", "")
                         .param("password", "")
-                        .param("name", "")
+                        .param("name", "新用户")
                         .param("captcha", "AAAA"))
                 .andExpect(status().isOk())
                 .andExpect(view().name("register"))
-                .andExpect(model().attribute("info", "请填写完整的注册信息！"));
+                .andExpect(model().attribute("info", "请填写完整的注册信息！"))
+                .andExpect(model().attribute("name", "新用户"));
+        verifyNoInteractions(userService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"username", "name", "email"})
+    void registerActionRejectsValuesWiderThanDatabaseColumns(String field) throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(mainController, "registrationEnabled", true);
+        String longEmail = "a".repeat(60) + "@" + "b".repeat(36) + ".com";
+        String submitted = "email".equals(field) ? longEmail : "字".repeat(51);
+        String message = "email".equals(field) ? "请输入有效邮箱，长度不能超过 100 个字符！"
+                : "用户名和姓名各不能超过 50 个字符！";
+
+        mockMvc.perform(post("/registerAction")
+                        .param("username", "username".equals(field) ? submitted : "newuser")
+                        .param("password", "123456")
+                        .param("name", "name".equals(field) ? submitted : "新用户")
+                        .param("email", "email".equals(field) ? submitted : "newuser@example.org")
+                        .param("captcha", "ABCD"))
+                .andExpect(status().isOk())
+                .andExpect(view().name("register"))
+                .andExpect(model().attribute("info", message))
+                .andExpect(model().attribute(field, submitted));
+        verifyNoInteractions(userService);
+    }
+
+    @Test
+    void registerActionShowsDuplicateUsernameError() throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(mainController, "registrationEnabled", true);
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("verityCode", "ABCD");
+        doThrow(new DuplicateKeyException("uk_username")).when(userService).register(any(User.class));
+
+        mockMvc.perform(post("/registerAction").session(session)
+                        .param("username", "existing")
+                        .param("password", "123456")
+                        .param("name", "新用户")
+                        .param("captcha", "ABCD"))
+                .andExpect(status().isOk())
+                .andExpect(view().name("register"))
+                .andExpect(model().attribute("info", "用户名已存在，请更换！"))
+                .andExpect(model().attribute("username", "existing"))
+                .andExpect(model().attributeDoesNotExist("user", "password", "captcha"));
+    }
+
+    @Test
+    void registerSuccessRedirectsToLoginAndShowsMessageOnce() throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(mainController, "registrationEnabled", true);
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("verityCode", "ABCD");
+        String username = "𠮷".repeat(50);
+
+        mockMvc.perform(post("/registerAction").session(session)
+                        .param("username", username)
+                        .param("password", "123456")
+                        .param("name", "新用户")
+                        .param("captcha", "abcd")
+                        .param("id", "101")
+                        .param("role", "ADMIN"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/login"))
+                .andExpect(flash().attribute("info", "注册成功，请登录！"));
+        mockMvc.perform(get("/login").session(session))
+                .andExpect(view().name("login"))
+                .andExpect(model().attribute("info", "注册成功，请登录！"));
+        mockMvc.perform(get("/login").session(session))
+                .andExpect(view().name("login"))
+                .andExpect(model().attributeDoesNotExist("info"));
+
+        ArgumentCaptor<User> user = ArgumentCaptor.forClass(User.class);
+        verify(userService).register(user.capture());
+        assertEquals(username, user.getValue().getUsername());
+        assertNull(user.getValue().getId());
+        assertNull(user.getValue().getRole());
     }
 
     // ============ 预约/审批流程 ============
@@ -343,7 +503,10 @@ class ControllerLayerTest {
         // Arrange
         MockHttpSession session = new MockHttpSession();
         session.setAttribute("Id", 1L);
-        when(meetingRoomService.list()).thenReturn(java.util.List.of());
+        LambdaQueryChainWrapper<MeetingRoom> roomQuery = org.mockito.Mockito.mock(LambdaQueryChainWrapper.class);
+        when(meetingRoomService.lambdaQuery()).thenReturn(roomQuery);
+        when(roomQuery.eq(any(), eq(0))).thenReturn(roomQuery);
+        when(roomQuery.count()).thenReturn(1L);
         when(attendanceRecordService.countTodayCheckIn()).thenReturn(2);
 
         com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper<com.wyc.demo03.entity.Reservation> chain =
@@ -355,7 +518,9 @@ class ControllerLayerTest {
         // Act & Assert
         mockMvc.perform(get("/").session(session))
                 .andExpect(status().isOk())
-                .andExpect(view().name("home"));
+                .andExpect(view().name("home"))
+                .andExpect(model().attribute("availableRoomCount", 1L))
+                .andExpect(model().attribute("todayCheckIn", 2));
     }
 
     @Test
@@ -434,7 +599,7 @@ class ControllerLayerTest {
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new MainController(userService, meetingRoomService, attendanceRecordService, reservationService, loginAttemptService),
-                        new ReservationController(reservationService, meetingRoomService, accessService, roomBoardService, ruleConfigService, slotProps),
+                        new ReservationController(reservationService, meetingRoomService, accessService, roomBoardService, ruleConfigService, slotProps, java.time.Clock.systemDefaultZone()),
                         new RoomController(meetingRoomService, reservationService),
                         new LogController(logService, reservationService, attendanceRecordService))
                 .setViewResolvers(new InternalResourceViewResolver("/WEB-INF/views/", ".html"))

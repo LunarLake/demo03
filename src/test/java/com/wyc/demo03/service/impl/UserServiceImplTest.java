@@ -1,7 +1,6 @@
 package com.wyc.demo03.service.impl;
 
 import cn.hutool.crypto.digest.BCrypt;
-import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
 import com.wyc.demo03.entity.User;
 import com.wyc.demo03.mapper.UserMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,9 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -189,20 +188,17 @@ class UserServiceImplTest {
 
     @Test
     void changePasswordHashesNewPasswordOnSuccess() {
-        // Arrange
-        User user = new User();
-        user.setId(1L);
-        user.setPassword(BCrypt.hashpw("correct-old"));
-        when(userMapper.selectById(1L)).thenReturn(user);
-        when(userMapper.updateById(any(User.class))).thenReturn(1);
+        String oldHash = hashedUser.getPassword();
+        when(userMapper.selectById(2L)).thenReturn(hashedUser);
+        when(userMapper.updatePasswordIfCurrent(eq(2L), eq(oldHash), any(String.class))).thenReturn(1);
 
-        // Act
-        String result = userService.changePassword(1L, "correct-old", "newpass123");
+        assertEquals("success", userService.changePassword(2L, "secret123", "newpass123"));
 
-        // Assert
-        assertEquals("success", result);
-        assertTrue(user.getPassword().startsWith("$2a$"));
-        assertTrue(BCrypt.checkpw("newpass123", user.getPassword()));
+        ArgumentCaptor<String> newHash = ArgumentCaptor.forClass(String.class);
+        verify(userMapper).updatePasswordIfCurrent(eq(2L), eq(oldHash), newHash.capture());
+        assertTrue(BCrypt.checkpw("newpass123", newHash.getValue()));
+        assertEquals(oldHash, hashedUser.getPassword());
+        verify(userMapper, never()).updateById(any(User.class));
     }
 
     @Test
@@ -219,38 +215,53 @@ class UserServiceImplTest {
 
         // Assert
         assertEquals("wrong_password", result);
-        verify(userMapper, never()).updateById(any(User.class));
+        verify(userMapper, never()).updatePasswordIfCurrent(any(), any(), any());
     }
 
     // ============ updateProfile ============
 
     @Test
     void updateProfileUpdatesNameAndEmail() {
-        // Arrange
-        User user = new User();
-        user.setId(1L);
-        user.setName("旧名字");
-        when(userMapper.selectById(1L)).thenReturn(user);
-        when(userMapper.updateById(any(User.class))).thenReturn(1);
+        when(userMapper.updateProfileFields(1L, "新名字", "new@example.com")).thenReturn(1);
 
-        // Act
-        String result = userService.updateProfile(1L, "新名字", "new@example.com");
+        assertEquals("success", userService.updateProfile(1L, " 新名字 ", " new@example.com "));
 
-        // Assert
-        assertEquals("success", result);
-        assertEquals("新名字", user.getName());
-        assertEquals("new@example.com", user.getEmail());
+        verify(userMapper, never()).selectById(1L);
+    }
+
+    @Test
+    void updateProfileLeavesOmittedFieldsOutOfTheUpdate() {
+        when(userMapper.updateProfileFields(1L, "新名字", null)).thenReturn(1);
+        when(userMapper.updateProfileFields(1L, null, "")).thenReturn(1);
+
+        assertEquals("success", userService.updateProfile(1L, "新名字", null));
+        assertEquals("success", userService.updateProfile(1L, null, "  "));
+    }
+
+    @Test
+    void updateProfileRejectsInvalidSuppliedFieldsBeforeWriting() {
+        assertEquals("invalid_name", userService.updateProfile(1L, "  ", null));
+        assertEquals("invalid_name", userService.updateProfile(1L, "名".repeat(51), null));
+        assertEquals("invalid_email", userService.updateProfile(1L, null, "无效邮箱"));
+        assertEquals("invalid_email", userService.updateProfile(1L, null,
+                "a".repeat(40) + "@" + "b".repeat(57) + ".com"));
+
+        verifyNoInteractions(userMapper);
+    }
+
+    @Test
+    void updateProfileWithAllFieldsOmittedIsANoOpForAnExistingUser() {
+        when(userMapper.selectById(2L)).thenReturn(hashedUser);
+
+        assertEquals("success", userService.updateProfile(2L, null, null));
+
+        verify(userMapper, never()).updateProfileFields(any(), any(), any());
     }
 
     @Test
     void updateProfileReturnsUserNotFound() {
-        // Arrange
         when(userMapper.selectById(99L)).thenReturn(null);
 
-        // Act
-        String result = userService.updateProfile(99L, "名字", "x@x.com");
-
-        // Assert
-        assertEquals("user_not_found", result);
+        assertEquals("user_not_found", userService.updateProfile(99L, "名字", "x@x.com"));
     }
 }

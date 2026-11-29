@@ -23,6 +23,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
@@ -46,6 +47,7 @@ class RoomBoardServiceTest {
     @Mock private ReservationMapper reservationMapper;
     @Mock private ReservationSlotMapper reservationSlotMapper;
     @Mock private CreditService creditService;
+    @Mock private com.wyc.demo03.mapper.UserMapper userMapper;
 
     private final SlotSchema schema = SlotSchema.of(8 * 60, 22 * 60, 15, 1, 16, 7);
     private final MutableClock clock = MutableClock.at(NOW);
@@ -57,7 +59,7 @@ class RoomBoardServiceTest {
     @BeforeEach
     void setUp() {
         service = new RoomBoardService(meetingRoomMapper, reservationMapper,
-                reservationSlotMapper, schema, clock, RuleParamsProvider.defaults(), creditService);
+                reservationSlotMapper, schema, clock, RuleParamsProvider.defaults(), creditService, userMapper);
 
         roomA = new MeetingRoom();
         roomA.setId(1L);
@@ -104,9 +106,19 @@ class RoomBoardServiceTest {
         assertFalse(slotAt(service.build(day, ME, "STUDENT"), 0, 40).actionable(),
                 "学生不能动别人的占用");
 
+        com.wyc.demo03.entity.User owner = new com.wyc.demo03.entity.User();
+        owner.setId(8L);
+        owner.setRole("STUDENT");
+        when(userMapper.selectByIds(List.of(8L))).thenReturn(List.of(owner));
         RoomBoardService.Board teacherBoard = service.build(day, ME, "TEACHER");
         assertEquals("OCCUPIED", slotAt(teacherBoard, 0, 40).state());
         assertTrue(slotAt(teacherBoard, 0, 40).actionable(), "教师应能覆盖未开始的预约");
+        assertNull(teacherBoard.limits(), "教师直接通过路径不使用学生信用或转审规则");
+
+        owner.setRole("ADMIN");
+        assertFalse(slotAt(service.build(day, ME, "TEACHER"), 0, 40).actionable());
+        owner.setRole("TEACHER");
+        assertFalse(slotAt(service.build(day, ME, "TEACHER"), 0, 40).actionable());
     }
 
     @Test
@@ -234,7 +246,7 @@ class RoomBoardServiceTest {
     void startedSlotIsNotActionable() {
         MutableClock late = MutableClock.at(TODAY.atTime(10, 1));
         RoomBoardService lateService = new RoomBoardService(meetingRoomMapper, reservationMapper,
-                reservationSlotMapper, schema, late, RuleParamsProvider.defaults(), creditService);
+                reservationSlotMapper, schema, late, RuleParamsProvider.defaults(), creditService, userMapper);
 
         RoomBoardService.Board board = lateService.build(TODAY, ME);
 
@@ -251,7 +263,7 @@ class RoomBoardServiceTest {
     void exactStartIsStillActionable() {
         MutableClock exact = MutableClock.at(TODAY.atTime(10, 0));
         RoomBoardService exactService = new RoomBoardService(meetingRoomMapper, reservationMapper,
-                reservationSlotMapper, schema, exact, RuleParamsProvider.defaults(), creditService);
+                reservationSlotMapper, schema, exact, RuleParamsProvider.defaults(), creditService, userMapper);
 
         RoomBoardService.Board board = exactService.build(TODAY, ME);
 

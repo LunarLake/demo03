@@ -53,7 +53,7 @@ class ReservationApplyConflictTest {
                 mock(AccessService.class),
                 board,
                 ruleConfigService,
-                new SlotProperties());
+                new SlotProperties(), java.time.Clock.systemDefaultZone());
 
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setViewResolvers(new InternalResourceViewResolver("/WEB-INF/views/", ".html"))

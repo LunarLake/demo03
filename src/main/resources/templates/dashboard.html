@@ -53,6 +53,7 @@
                 </h2>
               </div>
               <div class="card-body">
+                <p class="mb-2">出勤率 <strong id="attendanceRate" aria-live="polite">加载中…</strong></p>
                 <div id="attendanceChart" class="chart-container"></div>
               </div>
             </div>
@@ -198,20 +199,31 @@
       attendanceChart.setOption(attendanceOption);
 
       function loadAttendanceData() {
+        var rate = document.getElementById("attendanceRate");
+        rate.textContent = "加载中…";
         axios
           .get("/api/report-attendance-rate")
           .then(function (res) {
             var data = unwrap(res.data);
             if (data === null) {
+              rate.textContent = "加载失败";
               showDataError();
               return;
             }
+            var attended = data.find(function (item) { return item.label === "已签到"; });
+            var noShow = data.find(function (item) { return item.label === "缺席（爽约）"; });
+            var attendedCount = attended ? Number(attended.count) : 0;
+            var eligibleCount = attendedCount + (noShow ? Number(noShow.count) : 0);
+            rate.textContent = eligibleCount === 0
+              ? "暂无出勤数据"
+              : (attendedCount / eligibleCount * 100).toFixed(1) + "%";
             attendanceOption.series[0].data = data.map(function (item) {
               return { value: item.count, name: item.label };
             });
             attendanceChart.setOption(attendanceOption);
           })
           .catch(function (err) {
+            rate.textContent = "加载失败";
             console.error("Attendance data error:", err);
             showDataError();
           });

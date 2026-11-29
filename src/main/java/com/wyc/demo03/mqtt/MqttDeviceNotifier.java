@@ -16,11 +16,17 @@ import com.wyc.demo03.service.DeviceCommandService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * MQTT 版设备通知：发布 retained 屏幕快照 + 下发结束提醒。
@@ -37,8 +43,7 @@ import java.time.format.DateTimeFormatter;
  * 现在只接受 {@code roomId}，用 {@link ReservationMapper#findCurrentForRoom} 取
  * {@code now ∈ [start, end)} 的那笔；没有就是 {@code FREE}。
  *
- * <p>快照每次都无条件重发（而不是"变化才发"）：retained 消息一旦被 Broker 丢失或过期，
- * 靠"内容没变所以不重发"的策略永远补不回来。房间数量是个位数，每分钟一轮的开销可忽略。
+ * <p>每两秒检查一次窗口变化。每分钟及 MQTT 重连后仍全量补发，恢复丢失或过期的 retained 快照。
  */
 @Slf4j
 @Component
@@ -47,6 +52,7 @@ import java.time.format.DateTimeFormatter;
 public class MqttDeviceNotifier implements DeviceNotifier {
 
     private static final DateTimeFormatter ISO = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+    private static final Pattern REMAIN_FIELD = Pattern.compile(";remain=[^;]*");
 
     private final DeviceMapper deviceMapper;
     private final ReservationMapper reservationMapper;
@@ -58,6 +64,15 @@ public class MqttDeviceNotifier implements DeviceNotifier {
     private final ScreenPayloadBuilder screenPayloadBuilder;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final Map<String, String> publishedScreenStates = new HashMap<>();
+
+    // 保留应用的默认调度器，屏幕检查单独排程，避免等预约扫描结束。
+    @Bean(defaultCandidate = false)
+    static ThreadPoolTaskScheduler screenSnapshotScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("screen-snapshot-");
+        return scheduler;
+    }
 
     // ====================================================================
     // 屏幕快照
@@ -72,31 +87,56 @@ public class MqttDeviceNotifier implements DeviceNotifier {
             log.debug("房间 {} 未配置设备，跳过屏幕同步", roomId);
             return;
         }
-        LocalDateTime now = LocalDateTime.now(clock);
-        Reservation current = reservationMapper.findCurrentForRoom(roomId, now);
-        String payload = current == null ? "status=FREE" : screenPayloadBuilder.build(current, now);
-
-        MqttEnvelope envelope = baseEnvelope("DISPLAY", device.getDeviceCode());
-        envelope.setReservationId(current == null ? null : current.getId());
-        envelope.setPayload(payload);
-        publish(MqttTopics.snapshot(device.getDeviceCode()), envelope, device.getSecret(), true);
+        refreshScreen(device, true);
     }
 
     @Override
     public void refreshAll() {
-        // 未连接时直接返回：启动瞬间调度器会先跑一轮，那时 MQTT 还没连上，
-        // 每台设备都会抛一次 "MQTT 未连接" 并打一整段栈，看着像故障其实必然发生。
-        // 真正的补发由 MqttSnapshotRefreshListener 在连接建立后触发。
+        refreshBoundDevices(true);
+    }
+
+    @Scheduled(scheduler = "screenSnapshotScheduler",
+            fixedDelayString = "${app.mqtt.screen-refresh-interval-ms:2000}",
+            initialDelayString = "${app.mqtt.screen-refresh-interval-ms:2000}")
+    public void refreshChangedScreens() {
+        refreshBoundDevices(false);
+    }
+
+    private void refreshBoundDevices(boolean force) {
         if (!gateway.isConnected()) {
             return;
         }
         for (Device device : deviceMapper.findBound()) {
             try {
-                refresh(device.getRoomId());
+                refreshScreen(device, force);
             } catch (RuntimeException e) {
-                // 一台设备的屏幕同步失败不能连累其它房间
                 log.warn("屏幕刷新失败：device={}", device.getDeviceCode(), e);
             }
+        }
+    }
+
+    // 窗口检查、业务触发和重连补发共用一条发布路径，按重算顺序更新快照和缓存。
+    private synchronized void refreshScreen(Device device, boolean force) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        Reservation current = reservationMapper.findCurrentForRoom(device.getRoomId(), now);
+        String payload = current == null
+                ? screenPayloadBuilder.freeWithNext(reservationMapper.findNextForRoom(device.getRoomId(), now,
+                        now.toLocalDate().plusDays(1).atStartOfDay()))
+                : screenPayloadBuilder.build(current, now);
+        String deviceCode = device.getDeviceCode();
+        // OLED 在本地递减剩余时间，倒计时的变化无需单独发布。
+        String screenState = REMAIN_FIELD.matcher(payload).replaceFirst("");
+        if (!force && screenState.equals(publishedScreenStates.get(deviceCode))) {
+            return;
+        }
+
+        MqttEnvelope envelope = baseEnvelope("DISPLAY", deviceCode);
+        envelope.setReservationId(current == null ? null : current.getId());
+        envelope.setPayload(payload);
+        if (publishSnapshot(device, envelope)) {
+            publishedScreenStates.put(deviceCode, screenState);
+        } else {
+            publishedScreenStates.remove(deviceCode);
         }
     }
 
@@ -149,18 +189,20 @@ public class MqttDeviceNotifier implements DeviceNotifier {
         return envelope;
     }
 
-    private void publish(String topic, MqttEnvelope envelope, String secret, boolean retained) {
+    private boolean publishSnapshot(Device device, MqttEnvelope envelope) {
+        String topic = MqttTopics.snapshot(device.getDeviceCode());
+        String secret = device.getSecret();
         if (secret == null || secret.isBlank()) {
             log.warn("设备密钥为空，跳过屏幕快照：topic={}", topic);
-            return;
+            return false;
         }
-        envelope.setHmac(envelope.sign(secret));
         try {
-            gateway.publish(topic, objectMapper.writeValueAsString(envelope),
-                    mqttProperties.getQos(), retained);
+            envelope.setHmac(envelope.sign(secret));
+            gateway.publish(topic, objectMapper.writeValueAsString(envelope), mqttProperties.getQos(), true);
+            return true;
         } catch (Exception e) {
-            // 屏幕同步失败不影响业务：门禁能用、预约有效，只是屏幕没更新
             log.warn("屏幕快照发布失败：topic={}", topic, e);
+            return false;
         }
     }
 }

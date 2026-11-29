@@ -163,8 +163,9 @@
           <div th:if="${registrationDisabled}" class="alert alert-warning mt-3" role="alert">
             当前环境<b>未开放自助注册</b>。请使用管理员分配的账号登录；需要新账号请联系管理员开通。
           </div>
-          <p class="register-desc">请输入基础信息完成账号注册</p>
-          <form th:action="@{/registerAction}" method="post" novalidate th:if="${!registrationDisabled}">
+          <div th:if="${info != null}" th:text="${info}" class="alert alert-danger mt-3" role="alert"></div>
+          <p class="register-desc" th:unless="${registrationDisabled}">请输入基础信息完成账号注册</p>
+          <form th:action="@{/registerAction}" method="post" novalidate th:unless="${registrationDisabled}">
             <input type="hidden" name="_csrf" th:value="${_csrf}" />
             <div class="mb-3">
               <label for="username" class="form-label">用户名</label>
@@ -173,6 +174,7 @@
                 class="form-control"
                 id="username"
                 name="username"
+                th:value="${username}"
                 placeholder="请输入用户名"
                 required
               />
@@ -184,6 +186,7 @@
                 class="form-control"
                 id="password"
                 name="password"
+                autocomplete="new-password"
                 placeholder="请输入密码"
                 required
               />
@@ -195,6 +198,7 @@
                 class="form-control"
                 id="name"
                 name="name"
+                th:value="${name}"
                 placeholder="请输入真实姓名"
                 required
               />
@@ -206,6 +210,7 @@
                 class="form-control"
                 id="email"
                 name="email"
+                th:value="${email}"
                 placeholder="请输入邮箱"
               />
             </div>

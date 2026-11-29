@@ -2,6 +2,7 @@ package com.wyc.demo03.common;
 
 import com.wyc.demo03.entity.Log;
 import com.wyc.demo03.service.LogService;
+import com.wyc.demo03.support.MutableClock;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
@@ -12,9 +13,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.LocalDateTime;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -39,12 +41,13 @@ class InterceptorsTest {
     private RoleInterceptor roleInterceptor;
     private AdminInterceptor adminInterceptor;
     private LogInterceptor logInterceptor;
+    private final MutableClock clock = MutableClock.at(LocalDateTime.of(2026, 10, 20, 23, 59, 37));
 
     @BeforeEach
     void setUp() {
         roleInterceptor = new RoleInterceptor();
         adminInterceptor = new AdminInterceptor();
-        logInterceptor = new LogInterceptor(logService);
+        logInterceptor = new LogInterceptor(logService, clock);
         when(request.getSession()).thenReturn(session);
     }
 
@@ -135,7 +138,7 @@ class InterceptorsTest {
         assertEquals("匿名", captor.getValue().getUsername());
         assertEquals("127.0.0.1", captor.getValue().getIp());
         assertEquals("/rooms", captor.getValue().getUrl());
-        assertNotNull(captor.getValue().getTimestamp());
+        assertEquals(clock.now(), captor.getValue().getTimestamp());
     }
 
     @Test

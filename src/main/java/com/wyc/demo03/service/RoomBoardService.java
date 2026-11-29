@@ -7,6 +7,8 @@ import com.wyc.demo03.domain.SlotUnit;
 import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.entity.ReservationSlot;
+import com.wyc.demo03.entity.User;
+import com.wyc.demo03.mapper.UserMapper;
 import com.wyc.demo03.mapper.MeetingRoomMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
 import com.wyc.demo03.mapper.ReservationSlotMapper;
@@ -92,6 +94,7 @@ public class RoomBoardService {
     private final Clock clock;
     private final RuleParamsProvider ruleParamsProvider;
     private final CreditService creditService;
+    private final UserMapper userMapper;
 
     /**
      * 构建某日的排期板。
@@ -140,6 +143,20 @@ public class RoomBoardService {
             }
         }
 
+        boolean teacher = "TEACHER".equals(role);
+        Set<Long> students = new HashSet<>();
+        if (teacher) {
+            List<Long> owners = active.stream().filter(Reservation::occupiesSlot)
+                    .map(Reservation::getUserId).distinct().toList();
+            if (!owners.isEmpty()) {
+                for (User user : userMapper.selectByIds(owners)) {
+                    if ("STUDENT".equals(user.getRole())) {
+                        students.add(user.getId());
+                    }
+                }
+            }
+        }
+
         // 3) 逐房间逐格判定
         // 复制一份再排序：无论 mapper 返回的是可变 List 还是不可变 List，都不能原地改别人的集合
         List<MeetingRoom> rooms = new ArrayList<>(meetingRoomMapper.selectList(null));
@@ -155,8 +172,7 @@ public class RoomBoardService {
             List<Slot> slots = new ArrayList<>(slotSchema.slotsPerDay());
             for (int i = 0; i < slotSchema.slotsPerDay(); i++) {
                 LocalDateTime start = slotSchema.startOf(day, i);
-                LocalDateTime end = slotSchema.endOf(day, i);
-                slots.add(judge(i, start, end, now, closed, tooFar, userId, role,
+                slots.add(judge(i, start, now, closed, tooFar, userId, students,
                         roomOccupied, byId, roomMinePending, roomOthersPending));
             }
             rows.add(new RoomRow(room.getId(), room.getRoomName(), room.getCapacity(),
@@ -165,7 +181,7 @@ public class RoomBoardService {
 
         return new Board(day.toString(), slotSchema.openLabel(), slotSchema.closeLabel(),
                 slotSchema.unitMinutes(), slotSchema.slotsPerDay(), bookable,
-                hourMarks(day), rows, buildLimits(userId));
+                hourMarks(day), rows, teacher ? null : buildLimits(userId));
     }
 
     /**
@@ -198,8 +214,8 @@ public class RoomBoardService {
 
     // ====================================================================
 
-    private Slot judge(int index, LocalDateTime start, LocalDateTime end, LocalDateTime now,
-                       boolean closed, boolean tooFar, Long userId, String role,
+    private Slot judge(int index, LocalDateTime start, LocalDateTime now,
+                       boolean closed, boolean tooFar, Long userId, Set<Long> students,
                        Map<Integer, Long> occupied, Map<Long, Reservation> byId,
                        Set<Integer> minePending, Set<Integer> othersPending) {
         String label = start.toLocalTime().format(HH_MM);
@@ -223,7 +239,7 @@ public class RoomBoardService {
             }
             // 教师可覆盖「尚未开始」的学生预约。这个判断只有后端能做：
             // 前端拿不到别人的预约状态，"已开始"是硬边界（人可能已经在房间里了）。
-            if ("TEACHER".equals(role) && r != null && !r.hasStarted(now)) {
+            if (!tooFar && r != null && students.contains(r.getUserId()) && !r.hasStarted(now)) {
                 return new Slot(index, label, SlotState.OCCUPIED.name(), true,
                         "该时段已有学生预约，提交将覆盖并取消对方");
             }

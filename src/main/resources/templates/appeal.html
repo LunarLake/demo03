@@ -11,9 +11,8 @@
         <div th:replace="~{fragments/ui :: alert}"></div>
 
         <div class="alert alert-light border small">
-          <b>申诉能做什么：</b>纠正扣分、更正记录、或推翻拒绝/取消的结论。<br />
-          <b>申诉不能做什么：</b>不会把已经释放的时段"变回来"——房间可能已被别人订走。
-          如果仍需要房间，请在申诉后重新提交一笔预约。
+          信用申诉获全额支持时，系统撤销该笔扣分。预约申诉仅记录复核结论。<br />
+          如需使用已释放的时段，请重新预约。
         </div>
 
         <div class="card summary-card">
@@ -34,7 +33,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr th:each="a : ${appeals}">
+                  <tr th:each="a : ${appeals}" th:id="|appeal-${a['id']}|">
                     <td
                       class="small text-nowrap"
                       th:text="${#temporals.format(a['created_at'], 'MM-dd HH:mm')}"

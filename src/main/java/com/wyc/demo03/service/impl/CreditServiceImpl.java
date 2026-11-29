@@ -69,21 +69,19 @@ public class CreditServiceImpl implements CreditService {
         if (userId == null || reason == null) {
             return false;
         }
-        // ★ 先串行化：同一用户的调整必须排队，否则两个事务各自 SUM 都会漏掉对方未提交的流水，
-        //   后写者用不完整总和覆盖缓存，分数偏高还会让不该通过的预约被自动放行。
         creditAccountMapper.ensureAndLock(userId);
+        return adjustLocked(userId, reason, deltaOverride, reservationId, appealId, operator, note,
+                LocalDateTime.now(clock));
+    }
 
-        LocalDateTime now = LocalDateTime.now(clock);
+    private boolean adjustLocked(Long userId, CreditLog.Reason reason, Integer deltaOverride,
+                                 Long reservationId, Long appealId, String operator, String note,
+                                 LocalDateTime now) {
         int delta = deltaOverride != null ? deltaOverride : reason.defaultDelta();
-
-        // 30 日内同类再犯：加倍，并留一条注记说明加倍原因
-        boolean doubled = false;
-        if (reason.negative() && delta < 0) {
-            int prior = creditLogMapper.countSince(userId, reason.name(), now.minusDays(WINDOW_DAYS));
-            if (prior > 0) {
-                delta = delta * 2;
-                doubled = true;
-            }
+        boolean doubled = reason.negative() && delta < 0
+                && creditLogMapper.findRecentDeductionForUpdate(userId, reason.name(), now.minusDays(WINDOW_DAYS)) != null;
+        if (doubled) {
+            delta *= 2;
         }
 
         CreditLog entry = new CreditLog();
@@ -129,49 +127,29 @@ public class CreditServiceImpl implements CreditService {
     @Transactional(rollbackFor = Exception.class)
     public int awardCleanRecord(LocalDateTime now) {
         LocalDateTime since = now.minusDays(WINDOW_DAYS);
-        List<Long> candidates = reservationMapper.findUsersFinishedSince(since);
+        // 重叠的发奖批次按同一顺序拿账户锁。
+        List<Long> candidates = reservationMapper.findUsersFinishedSince(since).stream().sorted().toList();
         int awarded = 0;
         for (Long userId : candidates) {
-            // 30 天内已经加过 → 跳过（这就是幂等依据）
-            if (creditLogMapper.countSince(userId, CreditLog.Reason.CLEAN_30D.name(), since) > 0) {
+            creditAccountMapper.ensureAndLock(userId);
+            // 冷却期内已加过分或有负向流水，都不能发奖。
+            if (creditLogMapper.findCleanAwardBlockerForUpdate(userId, since) != null) {
                 continue;
             }
-            // 30 天内有任何负向流水 → 不算"无爽约"
-            if (creditLogMapper.countNegativeSince(userId, since) > 0) {
-                continue;
-            }
-            if (adjust(userId, CreditLog.Reason.CLEAN_30D, null, null, null, "SYSTEM",
-                    "30 日内无爽约、无违规")) {
+            if (adjustLocked(userId, CreditLog.Reason.CLEAN_30D, null, null, null, "SYSTEM",
+                    "30 日内无爽约、无违规", now)) {
                 awarded++;
             }
         }
         return awarded;
     }
 
-    /** 按账本重算分数并夹到 [0,100]。 */
+    /** 账户已经由 ensureAndLock 建立，按当前账本重算缓存。 */
     private void recompute(Long userId, LocalDateTime now) {
-        int raw = CreditAccount.INITIAL_SCORE + creditLogMapper.sumDelta(userId);
-        int score = CreditAccount.clamp(raw);
-        CreditAccount existing = creditAccountMapper.selectById(userId);
-        if (existing == null) {
-            CreditAccount account = new CreditAccount();
-            account.setUserId(userId);
-            account.setScore(score);
-            account.setUpdatedAt(now);
-            try {
-                creditAccountMapper.insert(account);
-            } catch (DuplicateKeyException e) {
-                updateScore(userId, score, now);
-            }
-        } else {
-            updateScore(userId, score, now);
-        }
-    }
-
-    private void updateScore(Long userId, int score, LocalDateTime now) {
+        int raw = CreditAccount.INITIAL_SCORE + creditLogMapper.sumDeltaForUpdate(userId);
         CreditAccount patch = new CreditAccount();
         patch.setUserId(userId);
-        patch.setScore(score);
+        patch.setScore(CreditAccount.clamp(raw));
         patch.setUpdatedAt(now);
         creditAccountMapper.updateById(patch);
     }

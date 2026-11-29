@@ -12,12 +12,9 @@
 
         <div class="alert alert-light border small">
           <b>当前门禁通道：</b><code th:text="${channel}">log</code>
-          <span th:if="${channel == 'log'}" class="text-muted">
-            —— 这是"只记录不执行"的模拟实现，测试开锁不会真的动门锁。
-            想验证协议全链路，用 <code>--spring.profiles.active=local,mqtt-demo</code> 启动。
-          </span>
+          <span th:if="${channel == 'log'}" class="text-muted">测试指令由日志模拟通道记录。</span>
           <br />
-          在线状态由心跳决定（30 秒一次，90 秒未心跳判离线），不能手工改。
+          心跳反映设备最近一次上报。MQTT 模式下，下发测试指令还要求服务器的订阅通道已就绪。
         </div>
 
         <div class="row g-3">
@@ -28,8 +25,8 @@
                   <span class="fw-semibold" th:text="${d['deviceCode']}">ROOM-A-01</span>
                   <span class="text-muted small ms-2" th:text="${d['roomName']}">研讨室A</span>
                 </div>
-                <span th:if="${d['online'] == 1}" class="badge bg-success">在线</span>
-                <span th:unless="${d['online'] == 1}" class="badge bg-secondary">离线</span>
+                <span th:if="${d['online'] == 1}" class="badge bg-success">近期有心跳</span>
+                <span th:unless="${d['online'] == 1}" class="badge bg-secondary">无近期心跳</span>
               </div>
               <div class="card-body">
                 <div class="row small mb-2">
@@ -49,7 +46,7 @@
                         <th>时间</th>
                         <th>指令</th>
                         <th>状态</th>
-                        <th>回执</th>
+                        <th>结果与回执时间</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -58,13 +55,19 @@
                             th:text="${#temporals.format(c.issuedAt, 'MM-dd HH:mm:ss')}"></td>
                         <td class="small" th:text="${c.cmdType}"></td>
                         <td class="small">
-                          <span th:if="${c.status == 'ACKED'}" class="badge bg-success">已回执</span>
-                          <span th:if="${c.status == 'SENT'}" class="badge bg-info">已下发</span>
+                          <span th:if="${c.status == 'ACKED'}" class="badge bg-success">设备已执行</span>
+                          <span th:if="${c.status == 'SENT'}" class="badge bg-info">已下发，待回执</span>
                           <span th:if="${c.status == 'PENDING'}" class="badge bg-secondary">待发</span>
-                          <span th:if="${c.status == 'FAILED'}" class="badge bg-danger">失败</span>
-                          <span th:if="${c.status == 'EXPIRED'}" class="badge bg-secondary">已过期</span>
+                          <span th:if="${c.status == 'SIMULATED'}" class="badge bg-secondary">模拟已记录</span>
+                          <span th:if="${c.status == 'FAILED'}" class="badge bg-danger"
+                                th:text="${c.ackedAt != null and c.resultCode != 'DISPATCH_FAILED' and c.resultCode != 'AUTHORIZATION_ENDED' ? '设备拒绝' : '派发失败'}"></span>
+                          <span th:if="${c.status == 'EXPIRED'}" class="badge bg-secondary">已超时</span>
                         </td>
-                        <td class="small text-muted" th:text="${c.resultCode}"></td>
+                        <td class="small text-muted">
+                          <span th:text="${c.resultCode}"></span>
+                          <span th:if="${c.ackedAt != null}" class="text-nowrap"
+                                th:text="${(c.status == 'EXPIRED' ? '迟到回执 ' : '') + #temporals.format(c.ackedAt, 'MM-dd HH:mm:ss')}"></span>
+                        </td>
                       </tr>
                       <tr th:if="${#lists.isEmpty(d['commands'])}">
                         <td colspan="4" class="text-center text-muted py-3">暂无指令记录</td>
@@ -75,7 +78,7 @@
 
                 <form th:action="@{/admin/devices/{id}/test-unlock(id=${d['id']})}" method="post"
                       class="d-inline"
-                      th:attr="data-confirm=${'向 ' + d['device_name'] + ' 下发一次测试开锁？'}"
+                      th:attr="data-confirm=|向 ${d['deviceCode']}（${d['roomName'] ?: '未绑定房间'}）下发一次测试开锁？|"
                       data-confirm-variant="primary">
                   <input type="hidden" name="_csrf" th:value="${_csrf}" />
                   <button type="submit" class="btn btn-sm btn-outline-primary">

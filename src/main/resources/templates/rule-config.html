@@ -30,6 +30,7 @@
               <div class="card-body">
                 <form th:action="@{/admin/rules/publish}" method="post">
                   <input type="hidden" name="_csrf" th:value="${_csrf}" />
+                  <input type="hidden" name="_baseVersion" th:value="${version == null ? 0 : version.versionNo}" />
                   <div class="row g-3">
                     <div class="col-12 col-md-6" th:each="p : ${params}">
                       <label class="form-label" th:for="${p.key}">

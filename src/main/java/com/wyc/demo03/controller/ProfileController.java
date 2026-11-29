@@ -44,21 +44,23 @@ public class ProfileController {
                                 @RequestParam(required = false) String email,
                                 HttpSession session, RedirectAttributes ra) {
         Long userId = (Long) session.getAttribute("Id");
-        if (name == null || name.isBlank()) {
-            ra.addFlashAttribute("info", "姓名不能为空！");
-            ra.addFlashAttribute("infoType", "danger");
-            return "redirect:/profile";
-        }
-        String result = userService.updateProfile(userId, name.trim(),
-                email == null ? "" : email.trim());
+        String normalizedName = name == null ? "" : name.trim();
+        String normalizedEmail = email == null ? null : email.trim();
+        String result = userService.updateProfile(userId, normalizedName, normalizedEmail);
         if ("success".equals(result)) {
-            // 同步 session 快照，顶栏立即显示新姓名
-            session.setAttribute("name", name.trim());
-            session.setAttribute("email", email == null ? "" : email.trim());
+            session.setAttribute("name", normalizedName);
+            if (normalizedEmail != null) {
+                session.setAttribute("email", normalizedEmail);
+            }
             ra.addFlashAttribute("info", "个人资料已更新");
             ra.addFlashAttribute("infoType", "success");
         } else {
-            ra.addFlashAttribute("info", "更新失败，请重新登录后再试！");
+            String message = switch (result) {
+                case "invalid_name" -> "姓名不能为空，且不能超过 50 个字符！";
+                case "invalid_email" -> "请输入有效邮箱，长度不能超过 100 个字符！";
+                default -> "更新失败，请重新登录后再试！";
+            };
+            ra.addFlashAttribute("info", message);
             ra.addFlashAttribute("infoType", "danger");
         }
         return "redirect:/profile";
@@ -94,6 +96,10 @@ public class ProfileController {
             }
             case "wrong_password" -> {
                 ra.addFlashAttribute("info", "原密码错误！");
+                ra.addFlashAttribute("infoType", "danger");
+            }
+            case "password_conflict" -> {
+                ra.addFlashAttribute("info", "密码已被修改，请使用当前密码重试！");
                 ra.addFlashAttribute("infoType", "danger");
             }
             default -> {

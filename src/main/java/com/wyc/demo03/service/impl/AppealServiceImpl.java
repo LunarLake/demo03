@@ -56,6 +56,9 @@ public class AppealServiceImpl implements AppealService {
         if (reason.length() > 500) {
             throw new IllegalArgumentException("申诉说明不能超过 500 字");
         }
+        if (evidence != null && evidence.length() > 500) {
+            throw new IllegalArgumentException("申诉凭证不能超过 500 字");
+        }
 
         LocalDateTime now = LocalDateTime.now(clock);
         String originalDecision = resolveOriginalDecision(userId, type, targetId, now);
@@ -101,6 +104,9 @@ public class AppealServiceImpl implements AppealService {
     public Appeal decide(Long appealId, Long reviewerId, Appeal.Status status, String note) {
         if (status == null || !status.closed()) {
             throw new IllegalArgumentException("请选择复核结论");
+        }
+        if (note != null && note.length() > 500) {
+            throw new IllegalArgumentException("复核说明不能超过 500 字");
         }
         Appeal appeal = appealMapper.selectById(appealId);
         if (appeal == null) {

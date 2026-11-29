@@ -8,6 +8,7 @@
 <main class="content-area flex-grow-1">
     <th:block th:replace="~{fragments/header :: header('预约签到详情')}"></th:block>
     <section class="container-fluid py-4 px-3 px-md-4">
+        <div th:replace="~{fragments/ui :: alert}"></div>
         <div class="row">
             <div class="col-lg-6">
                 <div class="card summary-card mb-3">
@@ -80,7 +81,32 @@
                 </div>
             </div>
         </div>
-        <div class="card summary-card mb-3">
+        <div class="card summary-card mb-3" th:if="${deviceCommands != null and !#lists.isEmpty(deviceCommands)}">
+            <div class="card-header bg-white border-0"><h2 class="h5 mb-0">门禁指令与回执</h2></div>
+            <div class="table-responsive">
+                <table class="table table-sm mb-0 align-middle">
+                    <thead><tr><th>指令</th><th>签发时间</th><th>结果</th><th>回执时间</th></tr></thead>
+                    <tbody>
+                        <tr th:each="cmd : ${deviceCommands}">
+                            <td th:text="|#${cmd.id}|"></td>
+                            <td class="text-nowrap" th:text="${#temporals.format(cmd.issuedAt, 'MM-dd HH:mm:ss')}"></td>
+                            <td th:switch="${cmd.status}">
+                                <span th:case="'ACKED'">设备已确认执行</span>
+                                <span th:case="'SIMULATED'">已记录模拟开门</span>
+                                <span th:case="'PENDING'">等待下发</span>
+                                <span th:case="'SENT'">等待设备确认</span>
+                                <span th:case="'EXPIRED'" th:text="${cmd.ackedAt == null ? '已超时' : '已超时，回执迟到'}"></span>
+                                <span th:case="'FAILED'" th:text="${cmd.resultCode == 'DISPATCH_FAILED' ? '发布失败' : (cmd.resultCode == 'AUTHORIZATION_ENDED' ? '授权已截止' : '设备拒绝')} "></span>
+                                <span th:case="*" th:text="${cmd.status}"></span>
+                                <small class="text-muted ms-1" th:text="${cmd.resultCode}"></small>
+                            </td>
+                            <td class="text-nowrap" th:text="${cmd.ackedAt == null ? '—' : #temporals.format(cmd.ackedAt, 'MM-dd HH:mm:ss')}"></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="card summary-card mb-3" th:if="${detail['reservation_status'] == 6 or detail['reservation_status'] == 7}">
             <div class="card-header bg-white border-0"><h2 class="h5 mb-0">人工认定（写入信用流水）</h2></div>
             <div class="card-body">
                 <p class="small text-muted">
@@ -93,7 +119,7 @@
                     <input type="hidden" name="id" th:value="${detail['id']}" />
                     <input type="hidden" name="type" value="OVERTIME" />
                     <input type="text" name="note" class="form-control form-control-sm ui-maxw-320"
-                           maxlength="200" placeholder="认定说明（选填）" />
+                           maxlength="200" required placeholder="填写超过 15 分钟的占用事实" />
                     <button type="submit" class="btn btn-sm btn-outline-warning">
                         认定超时占用（−5）
                     </button>
@@ -104,7 +130,7 @@
                     <input type="hidden" name="id" th:value="${detail['id']}" />
                     <input type="hidden" name="type" value="VIOLATION" />
                     <input type="text" name="note" class="form-control form-control-sm ui-maxw-320"
-                           maxlength="200" placeholder="违规事实说明（建议填写）" />
+                           maxlength="200" required placeholder="填写违规事实" />
                     <button type="submit" class="btn btn-sm btn-outline-danger">
                         认定违规使用（−20）
                     </button>

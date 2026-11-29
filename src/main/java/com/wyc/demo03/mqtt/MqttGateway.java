@@ -17,6 +17,11 @@ public interface MqttGateway {
     /** 是否已连接。未连接时不得假装投递成功。 */
     boolean isConnected();
 
+    /** 门禁指令需要连通的发布通道和已恢复的回执订阅。 */
+    default boolean isReady() {
+        return isConnected();
+    }
+
     /**
      * 发布消息。
      *

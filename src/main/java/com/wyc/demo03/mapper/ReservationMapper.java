@@ -43,6 +43,9 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
                 @Param("reason") String reason,
                 @Param("closedAt") LocalDateTime closedAt);
 
+    @Select("SELECT * FROM t_reservation WHERE id = #{id} FOR UPDATE")
+    Reservation findByIdForUpdate(@Param("id") Long id);
+
     /** 记录取消来源（用户/教师覆盖/管理员）。只在取消路径上调用一次。 */
     @Update("UPDATE t_reservation SET cancel_source = #{cancelSource} "
             + "WHERE id = #{id} AND cancel_source IS NULL")
@@ -60,9 +63,15 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
             + "WHERE id = #{id} AND reminded_at IS NULL")
     int markReminded(@Param("id") Long id, @Param("at") LocalDateTime at);
 
+    /** 任何状态的预约都会阻止房间硬删除。 */
+    @Select("SELECT EXISTS (SELECT 1 FROM t_reservation WHERE room_id = #{roomId})")
+    boolean hasReservationsForRoom(@Param("roomId") Long roomId);
+
     // ====================================================================
     // 我的预约
     // ====================================================================
+    String ROOM_NAME_WITH_FALLBACK = "COALESCE(m.room_name, CONCAT('会议室 #', r.room_id, '（已不存在）'))";
+
     /**
      * 当前用户的预约分页，附带房间名与签到状态。
      *
@@ -70,10 +79,10 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
      * null=全部；0=待审批；1=已通过；6=已签到；2=终止（已拒绝/已取消/超时释放/已结束）。
      */
     @Select("<script>" +
-            "SELECT r.*, m.room_name AS roomName, ar.attend_status, ar.check_in_time, " +
+            "SELECT r.*, " + ROOM_NAME_WITH_FALLBACK + " AS roomName, ar.attend_status, ar.check_in_time, " +
             "       cc.code AS checkInCode, cc.revoked_at AS codeRevokedAt " +
             "FROM t_reservation r " +
-            "JOIN t_meeting_room m ON r.room_id = m.id " +
+            "LEFT JOIN t_meeting_room m ON r.room_id = m.id " +
             "LEFT JOIN t_attendance_record ar ON r.id = ar.reservation_id " +
             "LEFT JOIN t_checkin_code cc ON r.id = cc.reservation_id " +
             "WHERE r.user_id = #{userId} " +
@@ -123,22 +132,22 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     /**
      * 签到截止仍未签到的「已通过」预约。
      *
-     * @param cutoff 现在 － 签到窗口长度；{@code start_time <= cutoff} 即已过签到截止
+     * @param cutoff 现在减去签到窗口长度，预约已结束时也视为签到截止
      */
     @Select("SELECT r.* FROM t_reservation r "
-            + "WHERE r.reservation_status = 1 AND r.start_time <= #{cutoff} "
+            + "WHERE r.reservation_status = 1 AND (r.start_time <= #{cutoff} OR r.end_time <= #{now}) "
             + "  AND NOT EXISTS (SELECT 1 FROM t_attendance_record a "
             + "                  WHERE a.reservation_id = r.id AND a.attend_status = 1)")
-    List<Reservation> findCheckinOverdue(@Param("cutoff") LocalDateTime cutoff);
+    List<Reservation> findCheckinOverdue(@Param("cutoff") LocalDateTime cutoff, @Param("now") LocalDateTime now);
 
     /** 已到开始时刻仍未处理的待审批申请：批量置为超时释放。 */
     @Update("UPDATE t_reservation SET reservation_status = 5, closed_at = #{now}, version = version + 1 "
             + "WHERE reservation_status = 0 AND start_time <= #{now}")
     int releaseExpiredPending(@Param("now") LocalDateTime now);
 
-    /** 到达结束时刻的有效预约（已通过 / 已签到）。 */
+    /** 已签到且到达结束时刻的预约。未签到的预约由爽约扫描处理。 */
     @Select("SELECT * FROM t_reservation "
-            + "WHERE reservation_status IN (1, 6) AND end_time <= #{now}")
+            + "WHERE reservation_status = 6 AND end_time <= #{now}")
     List<Reservation> findToFinish(@Param("now") LocalDateTime now);
 
     /** 即将结束且尚未提醒过的预约。 */
@@ -162,6 +171,11 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
             + "ORDER BY start_time LIMIT 1")
     Reservation findCurrentForRoom(@Param("roomId") Long roomId, @Param("now") LocalDateTime now);
 
+    @Select("SELECT * FROM t_reservation WHERE room_id = #{roomId} AND reservation_status = 1 "
+            + "AND start_time > #{now} AND start_time < #{dayEnd} ORDER BY start_time, id LIMIT 1")
+    Reservation findNextForRoom(@Param("roomId") Long roomId, @Param("now") LocalDateTime now,
+                                @Param("dayEnd") LocalDateTime dayEnd);
+
     // ====================================================================
     // 查询 / 统计
     // ====================================================================
@@ -179,22 +193,36 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     List<Reservation> findActiveOnDate(@Param("dayStart") LocalDateTime dayStart,
                                        @Param("dayEnd") LocalDateTime dayEnd);
 
+    /** 实际时间冲突也要检查，旧占用序号可能来自不同的时段配置。 */
+    @Select("SELECT id FROM t_reservation WHERE room_id = #{roomId} AND reservation_status IN (1, 6) "
+            + "AND start_time < #{end} AND end_time > #{start} FOR UPDATE")
+    List<Long> findOverlappingIdsForUpdate(@Param("roomId") Long roomId, @Param("start") LocalDateTime start,
+                                           @Param("end") LocalDateTime end);
+
+    /** 供管理员查找最近实际使用过的预约。 */
+    @Select("SELECT r.id, r.start_time, r.end_time, u.name AS userName, " + ROOM_NAME_WITH_FALLBACK
+            + " AS roomName FROM t_reservation r JOIN t_user u ON u.id = r.user_id "
+            + "LEFT JOIN t_meeting_room m ON m.id = r.room_id "
+            + "WHERE r.reservation_status IN (6, 7) ORDER BY r.start_time DESC, r.id DESC LIMIT 50")
+    List<Map<String, Object>> findRecentUsedReservations();
+
     /** 预约详情：含房间、申请人、签到记录、签到码。 */
-    @Select("SELECT r.*, u.name AS userName, u.role AS userRole, m.room_name AS roomName, m.capacity AS capacity, "
+    @Select("SELECT r.*, u.name AS userName, u.role AS userRole, " + ROOM_NAME_WITH_FALLBACK
+            + " AS roomName, m.capacity AS capacity, "
             + "       ar.attend_status, ar.check_in_time AS checkInTime, ar.ip AS checkInIp, "
             + "       cc.code AS checkInCode, cc.revoked_at AS codeRevokedAt "
             + "FROM t_reservation r "
             + "JOIN t_user u ON r.user_id = u.id "
-            + "JOIN t_meeting_room m ON r.room_id = m.id "
+            + "LEFT JOIN t_meeting_room m ON r.room_id = m.id "
             + "LEFT JOIN t_attendance_record ar ON r.id = ar.reservation_id "
             + "LEFT JOIN t_checkin_code cc ON r.id = cc.reservation_id "
             + "WHERE r.id = #{id}")
     Map<String, Object> findDetailById(@Param("id") Long id);
 
     /** 按房间统计预约量（管理端图表）。 */
-    @Select("SELECT m.room_name AS label, COUNT(*) AS count FROM t_reservation r "
-            + "JOIN t_meeting_room m ON r.room_id = m.id "
-            + "WHERE r.reservation_status IN (1, 6, 7) GROUP BY m.room_name ORDER BY count DESC")
+    @Select("SELECT " + ROOM_NAME_WITH_FALLBACK + " AS label, COUNT(*) AS count FROM t_reservation r "
+            + "LEFT JOIN t_meeting_room m ON r.room_id = m.id "
+            + "WHERE r.reservation_status IN (1, 6, 7) GROUP BY label ORDER BY count DESC")
     List<Map<String, Object>> countByRoom();
 
     /** 按小时统计预约分布。 */
@@ -211,7 +239,7 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     int countActiveViolation(@Param("userId") Long userId);
 
     /**
-     * 按 ID 批量取预约实体。
+     * 按 ID 锁定教师本次可能覆盖的预约，取得锁后再检查开始时间。
      *
      * <p>不用 MyBatis-Plus 的 {@code selectByIds}：那是个内部方法，随版本改签名，
      * 单测里 stub 起来脆。这里写成显式 SQL，行为固定、可测。
@@ -219,7 +247,7 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     @Select("<script>"
             + "SELECT * FROM t_reservation WHERE id IN "
             + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
-            + "</script>")
+            + " AND reservation_status IN (1, 6) ORDER BY id FOR UPDATE</script>")
     List<Reservation> findByIds(@Param("ids") List<Long> ids);
 
     /** 在指定时间之后有过"已结束"预约的用户（"30 日无爽约"加分的候选集）。 */

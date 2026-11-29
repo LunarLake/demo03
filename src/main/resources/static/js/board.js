@@ -42,6 +42,7 @@
   let drag = null;         // { roomId, anchor, index, moved }
   let edgeDrag = null;     // { roomId, edge: 'from' | 'to' }
   let focusApplied = false;
+  let submitting = false;
   const cellMap = new Map(); // "roomId:index" → 单元格元素
   let painted = null;        // 上一帧画过的选区，拖动时只清这一段
 
@@ -256,7 +257,7 @@
     attendeeInput.classList.toggle('is-invalid', overCapacity);
     renderHint({ blockers: blockers, notices: notices });
 
-    btnSubmit.disabled = blockers.length > 0 || !!drag || !!edgeDrag;
+    btnSubmit.disabled = submitting || blockers.length > 0 || !!drag || !!edgeDrag;
   }
 
   function renderHint(guard) {
@@ -395,7 +396,6 @@
       let from = Math.min(selection.from, selection.to);
       let to = Math.max(selection.from, selection.to);
       if (edgeDrag.edge === 'from') from = index; else to = index;
-      if (from === to) return;
       if (from > to) { const tmp = from; from = to; to = tmp; }
       if (!rangeActionable(edgeDrag.roomId, from, to)) return;
       selection = { roomId: edgeDrag.roomId, from: from, to: to };
@@ -453,7 +453,7 @@
       let to = Math.max(selection.from, selection.to);
       if (btn.dataset.adjust === 'from') from += delta; else to += delta;
 
-      if (from < 0 || to >= board.slotsPerDay || from >= to) return;
+      if (from < 0 || to >= board.slotsPerDay || from > to) return;
       if (!rangeActionable(selection.roomId, from, to)) {
         toast('该方向已到边界或有占用');
         return;
@@ -539,7 +539,7 @@
   });
 
   btnSubmit.addEventListener('click', function () {
-    if (!selection || awaitingEnd) return;
+    if (submitting || btnSubmit.disabled || !selection || awaitingEnd) return;
     const from = Math.min(selection.from, selection.to);
     const to = Math.max(selection.from, selection.to);
 
@@ -550,6 +550,7 @@
     body.set('attendeeCount', attendeeInput.value || '1');
     if (purposeInput.value.trim()) body.set('purpose', purposeInput.value.trim());
 
+    submitting = true;
     btnSubmit.disabled = true;
     btnSubmit.textContent = '提交中…';
 
@@ -569,7 +570,7 @@
         }
         const data = json.data || {};
         if (data.status === 'APPROVED') {
-          toast('预约已生效' + (data.checkInCode ? '，签到码 ' + data.checkInCode : ''));
+          toast('预约已生效，开始后请在门禁屏幕查看签到码');
         } else {
           toast('申请已提交，等待管理员审核');
         }
@@ -581,8 +582,9 @@
         showError('提交失败，请检查网络后重试');
       })
       .finally(function () {
+        submitting = false;
         btnSubmit.textContent = '提交预约';
-        btnSubmit.disabled = !selection || awaitingEnd;
+        paint();
       });
   });
 

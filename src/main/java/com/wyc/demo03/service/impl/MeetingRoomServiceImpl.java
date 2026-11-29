@@ -17,14 +17,31 @@ import org.springframework.transaction.annotation.Transactional;
 public class MeetingRoomServiceImpl extends ServiceImpl<MeetingRoomMapper, MeetingRoom> implements MeetingRoomService {
 
     private final ReservationMapper reservationMapper;
-    // 更新会议室前检查是否有未完成的预约
-    // 如果有，返回 "has_active:数量"；如果没有，执行更新并返回 "success"
+
+    @Override
+    public MeetingRoom getByIdForUpdate(Long roomId) {
+        return baseMapper.selectByIdForUpdate(roomId);
+    }
+
+    @Override
+    public boolean save(MeetingRoom room) {
+        validateRoom(room);
+        return super.save(room);
+    }
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String updateRoom(MeetingRoom room) {
-        if (room.getRoomStatus() != null && room.getRoomStatus() == 1) {
-            MeetingRoom existing = getById(room.getId());
-            if (existing != null && existing.getRoomStatus() != 1) {
+        validateRoom(room);
+        if (room.getId() == null) {
+            return "not_found";
+        }
+        if (room.getRoomStatus() == 1) {
+            MeetingRoom existing = baseMapper.selectByIdForUpdate(room.getId());
+            if (existing == null) {
+                return "not_found";
+            }
+            if (existing.getRoomStatus() != 1) {
                 LambdaQueryWrapper<Reservation> wrapper = new LambdaQueryWrapper<>();
                 wrapper.eq(Reservation::getRoomId, room.getId())
                        .in(Reservation::getReservationStatus, ReservationStatus.activeCodes());
@@ -34,14 +51,15 @@ public class MeetingRoomServiceImpl extends ServiceImpl<MeetingRoomMapper, Meeti
                 }
             }
         }
-        updateById(room);
-        return "success";
+        return updateById(room) ? "success" : "not_found";
     }
-    // 删除会议室前检查是否有未完成的预约
-    // 如果有，返回 "has_active:数量"；如果没有，执行删除并返回 "success"
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String deleteRoom(Long roomId) {
+        if (baseMapper.selectByIdForUpdate(roomId) == null) {
+            return "not_found";
+        }
         LambdaQueryWrapper<Reservation> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(Reservation::getRoomId, roomId)
                .in(Reservation::getReservationStatus, ReservationStatus.activeCodes());
@@ -49,7 +67,27 @@ public class MeetingRoomServiceImpl extends ServiceImpl<MeetingRoomMapper, Meeti
         if (activeCount > 0) {
             return "has_active:" + activeCount;
         }
-        removeById(roomId);
-        return "success";
+        if (reservationMapper.hasReservationsForRoom(roomId)) {
+            return "has_history";
+        }
+        if (baseMapper.hasBoundDevices(roomId)) {
+            return "has_bound_devices";
+        }
+        return removeById(roomId) ? "success" : "not_found";
+    }
+
+    private void validateRoom(MeetingRoom room) {
+        String name = room.getRoomName();
+        if (name == null || name.codePoints()
+                .allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+            throw new IllegalArgumentException("会议室名称不能为空白");
+        }
+        if (room.getCapacity() == null || room.getCapacity() <= 0) {
+            throw new IllegalArgumentException("容纳人数必须是正整数");
+        }
+        Integer status = room.getRoomStatus();
+        if (status == null || (status != 0 && status != 1)) {
+            throw new IllegalArgumentException("请选择有效的会议室状态");
+        }
     }
 }

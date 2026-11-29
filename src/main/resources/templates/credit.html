@@ -21,7 +21,7 @@
                   th:text="'更新于 ' + ${#temporals.format(account.updatedAt, 'yyyy-MM-dd HH:mm')}"
                 ></div>
                 <a th:href="@{/appeal}" class="btn btn-sm btn-outline-secondary mt-3"
-                  >对扣分有异议？提交申诉</a
+                  >查看我的申诉</a
                 >
               </div>
             </div>
@@ -58,9 +58,10 @@
           </div>
         </div>
 
-        <div class="card summary-card mt-3">
+        <div id="credit-ledger" class="card summary-card mt-3">
           <div class="card-header bg-white border-0">
             <h2 class="h5 mb-0">信用流水</h2>
+            <p class="small text-muted mt-1 mb-0">扣分后 7 日内可提交申诉，每笔扣分可申诉一次。</p>
           </div>
           <div class="card-body p-0">
             <div class="table-responsive">
@@ -73,6 +74,7 @@
                     <th>关联房间</th>
                     <th>操作者</th>
                     <th>说明</th>
+                    <th>扣分申诉</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -100,9 +102,27 @@
                     <td class="small" th:text="${l['roomName'] != null ? l['roomName'] : '—'}"></td>
                     <td class="small" th:text="${l['operator']}"></td>
                     <td class="small text-muted" th:text="${l['note']}"></td>
+                    <td class="small text-nowrap">
+                      <th:block th:if="${l['delta'] < 0}" th:with="appealId=${l['credit_appeal_id']}">
+                        <a th:if="${appealId != null}" th:href="@{|/appeal#appeal-${appealId}|}"
+                           th:switch="${l['credit_appeal_status']}">
+                          <span th:case="'SUBMITTED'">待复核</span>
+                          <span th:case="'UPHELD'">维持原判</span>
+                          <span th:case="'REVOKED'">扣分已撤销</span>
+                          <span th:case="'PARTIAL'">部分成立</span>
+                          <span th:case="*">查看申诉</span>
+                        </a>
+                        <th:block th:if="${appealId == null}" th:with="expired=${l['created_at'].isBefore(creditAppealCutoff)}">
+                          <a th:unless="${expired}" th:href="@{/appeal/new(type='CREDIT', targetId=${l['id']})}"
+                             class="btn btn-sm btn-outline-secondary">申诉扣分</a>
+                          <span th:if="${expired}" class="text-muted">已过申诉期限</span>
+                        </th:block>
+                      </th:block>
+                      <span th:unless="${l['delta'] < 0}" class="text-muted">—</span>
+                    </td>
                   </tr>
                   <tr th:if="${#lists.isEmpty(logs)}">
-                    <td colspan="6" class="ui-empty-cell">
+                    <td colspan="7" class="ui-empty-cell">
                       <i class="bi bi-inbox" aria-hidden="true"></i>
                       暂无信用记录
                     </td>

@@ -10,6 +10,7 @@ import com.wyc.demo03.service.impl.MeetingRoomServiceImpl;
 import com.wyc.demo03.service.impl.ReservationServiceImpl;
 import com.wyc.demo03.task.ReservationScheduler;
 import org.junit.jupiter.api.Test;
+import org.springframework.validation.BeanPropertyBindingResult;
 
 import java.util.List;
 import java.util.Map;
@@ -40,7 +41,9 @@ class AdminOpsTest {
         when(meetingRoomService.updateRoom(any())).thenReturn("has_active:3");
 
         // Act
-        String view = controller.update(new MeetingRoom(), mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
+        MeetingRoom room = new MeetingRoom();
+        String view = controller.update(room, new BeanPropertyBindingResult(room, "meetingRoom"),
+                mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
 
         // Assert
         assertEquals("redirect:/rooms", view);
@@ -55,7 +58,9 @@ class AdminOpsTest {
         when(meetingRoomService.updateRoom(any())).thenReturn("success");
 
         // Act
-        String view = controller.update(new MeetingRoom(), mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
+        MeetingRoom room = new MeetingRoom();
+        String view = controller.update(room, new BeanPropertyBindingResult(room, "meetingRoom"),
+                mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
 
         // Assert
         assertEquals("redirect:/rooms", view);
@@ -87,7 +92,11 @@ class AdminOpsTest {
         // Act
         MeetingRoom room = new MeetingRoom();
         room.setRoomName("新会议室");
-        String view = controller.add(room, mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
+        room.setCapacity(6);
+        room.setRoomStatus(0);
+        when(meetingRoomService.save(room)).thenReturn(true);
+        String view = controller.add(room, new BeanPropertyBindingResult(room, "meetingRoom"),
+                mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
 
         // Assert
         assertEquals("redirect:/rooms", view);

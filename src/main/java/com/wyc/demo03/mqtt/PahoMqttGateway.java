@@ -15,12 +15,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -64,6 +64,10 @@ public class PahoMqttGateway implements MqttGateway {
 
     /** 已登记的订阅意图；连接/重连后据此恢复。 */
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
+    private final Map<String, Subscription> applied = new HashMap<>();
+    private final AtomicInteger connectionGeneration = new AtomicInteger();
+    private int appliedGeneration = -1;
+    private volatile int readyGeneration = -1;
 
     private volatile MqttClient client;
     private volatile boolean connecting;
@@ -84,6 +88,11 @@ public class PahoMqttGateway implements MqttGateway {
     public boolean isConnected() {
         MqttClient c = client;
         return c != null && c.isConnected();
+    }
+
+    @Override
+    public boolean isReady() {
+        return isConnected() && readyGeneration == connectionGeneration.get();
     }
 
     @Override
@@ -111,12 +120,7 @@ public class PahoMqttGateway implements MqttGateway {
         synchronized (subscriptions) {
             subscriptions.put(topicFilter, new Subscription(qos, handler));
         }
-        MqttClient c = client;
-        if (c == null || !c.isConnected()) {
-            log.warn("MQTT 未连接，订阅已登记，连接建立后自动恢复：{}", topicFilter);
-            return;
-        }
-        subscribeNow(c, topicFilter, new Subscription(qos, handler));
+
     }
 
     // ====================================================================
@@ -152,12 +156,13 @@ public class PahoMqttGateway implements MqttGateway {
                 try {
                     candidate = new MqttClient(properties.getBrokerUrl(),
                             properties.getClientId(), new MemoryPersistence());
+                    candidate.setTimeToWait(5_000);
                     candidate.setCallback(callback());
                     candidate.connect(buildOptions());
                     client = candidate;
                     log.info("MQTT 已连接：{}（clientId={}，第 {} 次尝试）",
                             properties.getBrokerUrl(), properties.getClientId(), attempt);
-                    restoreSubscriptions(false);
+                    restoreSubscriptions();
                     return;
                 } catch (MqttException e) {
                     closeQuietly(candidate);
@@ -213,9 +218,9 @@ public class PahoMqttGateway implements MqttGateway {
             @Override
             public void connectComplete(boolean reconnect, String serverURI) {
                 log.info("MQTT {}：{}", reconnect ? "自动重连成功" : "连接建立", serverURI);
-                restoreSubscriptions(reconnect);
-                // 首连与重连都要通知：重连时 Broker 可能已丢光 retained 消息
-                events.publishEvent(new MqttConnectedEvent(serverURI, reconnect));
+                if (reconnect) {
+                    connectionGeneration.incrementAndGet();
+                }
             }
 
             @Override
@@ -237,26 +242,38 @@ public class PahoMqttGateway implements MqttGateway {
         };
     }
 
-    /** 按登记意图重新订阅；{@code restoreSubscriptions} 失败只记日志，不影响连接本身。 */
-    void restoreSubscriptions(boolean reconnect) {
-        List<Map.Entry<String, Subscription>> snapshot;
-        synchronized (subscriptions) {
-            snapshot = new ArrayList<>(subscriptions.entrySet());
-        }
-        if (snapshot.isEmpty()) {
-            return;
-        }
+    /** 在调度线程补订阅，已经确认的主题不重复订阅。 */
+    @Scheduled(scheduler = "screenSnapshotScheduler", fixedDelay = 2000)
+    synchronized void restoreSubscriptions() {
         MqttClient c = client;
-        if (c == null || !c.isConnected()) {
+        if (closed || c == null || !c.isConnected()) {
             return;
         }
-        log.info("MQTT {}：恢复 {} 个订阅", reconnect ? "重连" : "连接", snapshot.size());
-        for (Map.Entry<String, Subscription> entry : snapshot) {
-            subscribeNow(c, entry.getKey(), entry.getValue());
+        int generation = connectionGeneration.get();
+        if (appliedGeneration != generation) {
+            applied.clear();
+            appliedGeneration = generation;
+            readyGeneration = -1;
+        }
+        Map<String, Subscription> requested;
+        synchronized (subscriptions) {
+            requested = new LinkedHashMap<>(subscriptions);
+        }
+        for (Map.Entry<String, Subscription> entry : requested.entrySet()) {
+            String topic = entry.getKey();
+            Subscription subscription = entry.getValue();
+            if (!subscription.equals(applied.get(topic)) && subscribeNow(c, topic, subscription)) {
+                applied.put(topic, subscription);
+            }
+        }
+        if (readyGeneration != generation && applied.equals(requested) && c.isConnected()
+                && generation == connectionGeneration.get()) {
+            readyGeneration = generation;
+            events.publishEvent(new MqttConnectedEvent(properties.getBrokerUrl(), generation > 0));
         }
     }
 
-    private void subscribeNow(MqttClient c, String topicFilter, Subscription subscription) {
+    private boolean subscribeNow(MqttClient c, String topicFilter, Subscription subscription) {
         try {
             c.subscribe(topicFilter, subscription.qos(), (topic, message) -> {
                 try {
@@ -266,8 +283,10 @@ public class PahoMqttGateway implements MqttGateway {
                 }
             });
             log.info("MQTT 已订阅：{}", topicFilter);
+            return true;
         } catch (MqttException e) {
-            log.error("MQTT 订阅失败：{}", topicFilter, e);
+            log.warn("MQTT 订阅失败，等待重试：{}", topicFilter, e);
+            return false;
         }
     }
 

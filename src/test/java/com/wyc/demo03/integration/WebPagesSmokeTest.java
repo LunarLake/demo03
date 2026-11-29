@@ -58,6 +58,18 @@ class WebPagesSmokeTest {
     }
 
     @Test
+    void expiredApiSessionAndTokenReturnJson() throws Exception {
+        mvc.perform(get("/api/room-board"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("登录已失效，请重新登录后再试"));
+        mvc.perform(post("/api/reservation/apply").session(studentSession))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("页面令牌已失效，请刷新页面后重试"));
+    }
+
+    @Test
     @DisplayName("学生端主要页面都能渲染")
     void studentPagesRender() throws Exception {
         String[] pages = {"/", "/rooms", "/reservation/board", "/my-reservations", "/credit", "/appeal", "/profile"};
@@ -98,8 +110,8 @@ class WebPagesSmokeTest {
     }
 
     @Test
-    @DisplayName("BUG-001 已通过且未签到的预约必须出现签到入口（不依赖网页能否拿到码）")
-    void approvedReservationShowsCheckInEntry() throws Exception {
+    @DisplayName("尚未开始的已通过预约显示签到开放时间")
+    void futureApprovedReservationShowsCheckInStart() throws Exception {
         var start = java.time.LocalDate.now().plusDays(3).atTime(14, 0);
         com.wyc.demo03.entity.Reservation form = new com.wyc.demo03.entity.Reservation();
         form.setRoomId(1L);
@@ -113,8 +125,11 @@ class WebPagesSmokeTest {
 
         mvc.perform(get("/my-reservations").session(studentSession))
                 .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(
+                        "/reservation/check-in/" + created.reservationId()))))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("14:00 开始签到")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString(
-                        "/reservation/check-in/" + created.reservationId())))
+                        "/reservation/cancel/" + created.reservationId())))
                 // 签到码列只显示占位提示，不再渲染码本身。
                 // 这里不拿随机码做 containsString 反断言：四位数字很容易撞上页面里的
                 // 日期/编号（例如码恰好是 2026），会把这条用例变成偶发失败。

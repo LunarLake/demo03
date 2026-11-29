@@ -1,6 +1,7 @@
 package com.wyc.demo03.template;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.wyc.demo03.config.SlotProperties;
 import com.wyc.demo03.entity.CreditAccount;
 import com.wyc.demo03.entity.CreditLog;
 import com.wyc.demo03.entity.RuleVersion;
@@ -63,6 +64,31 @@ class TemplateRenderingTest {
             variables.put((String) pairs[i], pairs[i + 1]);
         }
         return variables;
+    }
+
+    @Test
+    void deviceAdminConfirmationNamesDeviceAndRoom() {
+        String html = engine().process("device-admin", context("ADMIN", model(
+                "channel", "log", "devices", List.of(
+                        model("id", 3L, "deviceCode", "ROOM-A-01", "roomName", "研讨室A", "commands", List.of()),
+                        model("id", 4L, "deviceCode", "UNBOUND-01", "commands", List.of())))));
+
+        assertTrue(html.contains("data-confirm=\"向 ROOM-A-01（研讨室A）下发一次测试开锁？\""));
+        assertTrue(html.contains("data-confirm=\"向 UNBOUND-01（未绑定房间）下发一次测试开锁？\""));
+    }
+
+    @Test
+    void registerShowsErrorAndEscapesOnlyNonSensitiveValues() {
+        String html = engine().process("register", context(null, model(
+                "info", "用户名已存在，请更换！", "username", "user\"name", "name", "姓名&教研",
+                "email", "user@example.org", "password", "secret-password", "captcha", "secret-captcha")));
+
+        assertTrue(html.contains("用户名已存在，请更换！"));
+        assertTrue(html.contains("value=\"user&quot;name\""));
+        assertTrue(html.contains("value=\"姓名&amp;教研\""));
+        assertTrue(html.contains("value=\"user@example.org\""));
+        assertFalse(html.contains("secret-password"));
+        assertFalse(html.contains("secret-captcha"));
     }
 
     @Test
@@ -132,11 +158,40 @@ class TemplateRenderingTest {
         page.setRecords(List.of(row));
 
         String html = engine().process("my-reservations", context("STUDENT",
-                model("reservationPage", page)));
+                model("reservationPage", page, "viewNow", row.get("start_time"),
+                        "checkinPolicy", new SlotProperties())));
 
+        assertTrue(html.contains("/reservation/check-in/1"));
+        assertFalse(html.contains("/reservation/cancel/1"));
         assertFalse(html.contains("1234"),
                 "签到码是「到场凭证」，一旦能在网页看到，学生坐在宿舍就能签到");
         assertTrue(html.contains("门禁屏幕"), "必须告诉用户去哪里看码");
+    }
+
+    @Test
+    void reservationActionsCloseAtCheckInDeadlineAndReservationEnd() {
+        LocalDateTime start = LocalDateTime.of(2026, 11, 28, 14, 0);
+        LocalDateTime end = start.plusMinutes(15);
+        Page<Map<String, Object>> page = new Page<>(1, 10);
+        Map<String, Object> row = model("id", 42L, "roomName", "研讨室A", "start_time", start,
+                "end_time", end, "reservation_status", 1);
+        page.setRecords(List.of(row));
+        Map<String, Object> variables = model("reservationPage", page, "checkinPolicy", new SlotProperties(),
+                "viewNow", start.plusMinutes(5));
+        SpringTemplateEngine template = engine();
+
+        String atDeadline = template.process("my-reservations", context("STUDENT", variables));
+        assertFalse(atDeadline.contains("/reservation/check-in/42"));
+        assertTrue(atDeadline.contains("签到已截止"));
+
+        row.put("reservation_status", 6);
+        variables.put("viewNow", end.minusSeconds(1));
+        assertTrue(template.process("my-reservations", context("STUDENT", variables))
+                .contains("/reservation/open-door/42"));
+        variables.put("viewNow", end);
+        String atEnd = template.process("my-reservations", context("STUDENT", variables));
+        assertFalse(atEnd.contains("/reservation/open-door/42"));
+        assertTrue(atEnd.contains("开门时段已结束"));
     }
 
     @Test
@@ -196,16 +251,19 @@ class TemplateRenderingTest {
         account.setScore(88);
         account.setUpdatedAt(LocalDateTime.of(2026, 10, 20, 9, 30));
 
-        Map<String, Object> row = new HashMap<>();
-        row.put("created_at", LocalDateTime.of(2026, 10, 19, 14, 0));
-        row.put("reason_code", "NO_SHOW");
-        row.put("delta", -10);
-        row.put("operator", "SYSTEM");
-        row.put("note", "签到截止未签到");
-        row.put("roomName", "研讨室A");
+        LocalDateTime cutoff = LocalDateTime.of(2026, 10, 13, 14, 0);
+        Map<String, Object> eligible = model("id", 11L, "created_at", cutoff,
+                "reason_code", "NO_SHOW", "delta", -10, "operator", "SYSTEM", "roomName", "研讨室A");
+        Map<String, Object> expired = model("id", 12L, "created_at", cutoff.minusSeconds(1), "delta", -10);
+        Map<String, Object> awarded = model("id", 13L, "created_at", cutoff.plusDays(1), "delta", 2);
+        Map<String, Object> submitted = model("id", 14L, "created_at", cutoff.plusDays(1), "delta", -10,
+                "credit_appeal_id", 31L, "credit_appeal_status", "SUBMITTED");
+        Map<String, Object> revoked = model("id", 15L, "created_at", cutoff.minusDays(1), "delta", -20,
+                "credit_appeal_id", 32L, "credit_appeal_status", "REVOKED");
 
         String html = engine().process("credit", context("STUDENT", model(
-                "account", account, "logs", List.of(row), "reasons", CreditLog.Reason.values(),
+                "account", account, "logs", List.of(eligible, expired, awarded, submitted, revoked),
+                "creditAppealCutoff", cutoff, "reasons", CreditLog.Reason.values(),
                 "autoCredit", 90, "midCredit", 70, "baseCredit", 60, "cleanAward", 5)));
 
         assertTrue(html.contains("88"), "分数必须显示");
@@ -213,7 +271,21 @@ class TemplateRenderingTest {
                 "三档阈值来自当前规则版本，不能写死");
         assertTrue(html.contains("NO_SHOW"), "流水原因要显示");
         assertTrue(html.contains("-10"), "扣分数值要显示");
+        assertEquals(1, countOccurrences(html, "href=\"/appeal/new?"));
+        assertTrue(html.contains("href=\"/appeal/new?type=CREDIT&amp;targetId=11\""));
+        assertTrue(html.contains("已过申诉期限"));
+        assertTrue(html.contains("href=\"/appeal#appeal-31\"") && html.contains("待复核"));
+        assertTrue(html.contains("href=\"/appeal#appeal-32\"") && html.contains("扣分已撤销"));
         assertFalse(html.contains("${"), "不能残留未解析的表达式");
+    }
+
+    @Test
+    void creditAppealFormKeepsTheDeductionId() {
+        String html = engine().process("appeal-new", context("STUDENT", model("type", "CREDIT", "targetId", 91L)));
+        assertTrue(html.contains("name=\"type\" value=\"CREDIT\""));
+        assertTrue(html.contains("name=\"targetId\" value=\"91\""));
+        assertTrue(html.contains("href=\"/credit#credit-ledger\""));
+        assertTrue(html.contains("系统撤销该笔扣分"));
     }
 
     @Test
@@ -221,7 +293,8 @@ class TemplateRenderingTest {
     void appealListRendersEmptyState() {
         String html = engine().process("appeal", context("STUDENT", model("appeals", List.of())));
         assertTrue(html.contains("还没有申诉记录"));
-        assertTrue(html.contains("不会把已经释放的时段"), "必须说清申诉不恢复房间");
+        assertTrue(html.contains("预约申诉仅记录复核结论"));
+        assertTrue(html.contains("如需使用已释放的时段，请重新预约"));
     }
 
     @Test
@@ -232,17 +305,25 @@ class TemplateRenderingTest {
         pending.put("target_type", "RESERVATION");
         pending.put("target_id", 42L);
         pending.put("reason", "时段其实是空的");
+        pending.put("evidence", "会议纪要 <附件> & 现场记录");
         pending.put("original_decision", "MANUAL_REJECTED");
         pending.put("created_at", LocalDateTime.of(2026, 10, 20, 9, 0));
         pending.put("due_at", LocalDateTime.of(2026, 10, 23, 9, 0));
         pending.put("applicantName", "学生一");
+        Map<String, Object> decided = model("id", 2L, "target_type", "CREDIT", "target_id", 90L,
+                "applicantName", "学生二", "status", "REVOKED", "decided_at", LocalDateTime.of(2026, 10, 22, 9, 0));
 
         String html = engine().process("appeal-review", context("ADMIN", model(
-                "pending", List.of(pending), "decided", List.of(), "overdue", 1)));
+                "pending", List.of(pending), "decided", List.of(decided), "overdue", 1, "failedAppealId", 1L)));
 
-        assertTrue(html.contains("学生一"));
+        assertTrue(html.contains("学生一") && html.contains("学生二"));
         assertTrue(html.contains("申诉成立"), "结论下拉必须包含三种终态");
         assertTrue(html.contains("已超过应办结时间"));
+        assertTrue(html.contains("会议纪要 &lt;附件&gt; &amp; 现场记录"));
+        assertFalse(html.contains("<附件>"));
+        assertTrue(html.contains("class=\"small text-break\">—</td>"));
+        assertTrue(html.contains("href=\"#appeal-1\"") && html.contains("id=\"appeal-1\""));
+        assertTrue(html.contains("id=\"appeal-2\""));
     }
 
     @Test

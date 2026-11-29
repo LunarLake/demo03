@@ -123,6 +123,8 @@ public interface ReservationService extends IService<Reservation> {
 
     List<Map<String, Object>> findApprovals();
 
+    List<Map<String, Object>> findRecentUsedReservations();
+
     IPage<Map<String, Object>> findByUserIdWithRoomPage(Page<?> page, Long userId, Integer statusGroup);
 
     Map<String, Object> findDetailById(Long id);

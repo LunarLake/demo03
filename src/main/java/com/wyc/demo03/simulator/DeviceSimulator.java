@@ -6,6 +6,7 @@ import com.wyc.demo03.config.SimulatorProperties;
 import com.wyc.demo03.mqtt.MqttEnvelope;
 import com.wyc.demo03.mqtt.MqttGateway;
 import com.wyc.demo03.mqtt.MqttTopics;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,6 +24,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashSet;
 import java.util.Set;
+
+import static com.wyc.demo03.mqtt.MqttMessageRouter.field;
 
 /**
  * 设备模拟器：硬件未到货期间顶替 STM32F103 + SSD1306 + 蜂鸣器 + 电控锁。
@@ -61,8 +64,9 @@ public class DeviceSimulator {
     /** 已处理过的 msgId（插入顺序），用于识别重放。 */
     private final Set<String> seenMsgIds = new LinkedHashSet<>();
 
-    /** 当前屏幕上显示的预约（来自 snapshot），用于"跨预约指令不得执行"的绑定校验。 */
+    /** 当前屏幕绑定及其授权截止时刻。 */
     private volatile Long displayedReservationId;
+    private LocalDateTime bindingExpiresAt;
 
     /** 最近一次快照的载荷，供测试断言"码只在签到窗口内上屏"（BUG-002）。 */
     private volatile String lastSnapshotPayload;
@@ -79,12 +83,20 @@ public class DeviceSimulator {
     // ====================================================================
     // 屏幕快照
     // ====================================================================
-    void onSnapshot(String json) {
+    synchronized void onSnapshot(String json) {
         MqttEnvelope envelope = parse(json);
-        if (envelope == null || !verifyCommon(envelope, false)) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (envelope == null || verifyCommonReject(envelope, now) != null) {
             return;
         }
-        displayedReservationId = envelope.getReservationId();
+        displayedReservationId = "FREE".equals(field(envelope.getPayload(), "status"))
+                ? null : envelope.getReservationId();
+        LocalDateTime end = parseTime(field(envelope.getPayload(), "endsAt"));
+        LocalDateTime expires = parseTime(envelope.getExpiresAt());
+        bindingExpiresAt = end != null && end.isBefore(expires) ? end : expires;
+        if (displayedReservationId == null || end == null) {
+            bindingExpiresAt = null;
+        }
         lastSnapshotPayload = envelope.getPayload();
         String screen = "[SCREEN] " + (envelope.getPayload() == null ? "空闲" : envelope.getPayload());
         System.out.println(screen);
@@ -94,25 +106,19 @@ public class DeviceSimulator {
     // ====================================================================
     // 指令
     // ====================================================================
-    void onCommand(String json) {
+    synchronized void onCommand(String json) {
         MqttEnvelope envelope = parse(json);
         if (envelope == null) {
             return;
         }
-        String reject = verifyCommonReject(envelope);
+        LocalDateTime now = LocalDateTime.now(clock);
+        String reject = verifyCommonReject(envelope, now);
+        if (reject == null) {
+            reject = verifyBinding(envelope, now);
+        }
         if (reject != null) {
             log.warn("[SIM] 丢弃指令：msgId={} 原因={}", envelope.getMsgId(), reject);
             publishAck(envelope, reject);
-            return;
-        }
-
-        // 跨预约绑定：屏幕显示的是 A 的码，就不能执行 B 的开锁
-        if (envelope.getReservationId() != null
-                && displayedReservationId != null
-                && !displayedReservationId.equals(envelope.getReservationId())) {
-            log.warn("[SIM] 指令与当前显示预约不一致，丢弃：cmd={} displayed={}",
-                    envelope.getReservationId(), displayedReservationId);
-            publishAck(envelope, "ERR_BIND");
             return;
         }
 
@@ -128,11 +134,12 @@ public class DeviceSimulator {
     }
 
     private void execute(MqttEnvelope envelope) {
-        String reason = com.wyc.demo03.mqtt.MqttMessageRouter.field(envelope.getPayload(), "reason");
+        String reason = field(envelope.getPayload(), "reason");
         switch (envelope.getType() == null ? "" : envelope.getType()) {
             case "UNLOCK" -> {
-                System.out.println("[LOCK] PULSE 3000ms  reason=" + reason);
-                writeScreen("[LOCK] PULSE 3000ms");
+                String pulse = "[LOCK] PULSE " + unlockPulseMs(envelope.getPayload()) + "ms";
+                System.out.println(pulse + "  reason=" + reason);
+                writeScreen(pulse);
             }
             case "BUZZ" -> System.out.println("[BUZZ] 1x");
             case "REMIND" -> {
@@ -141,10 +148,20 @@ public class DeviceSimulator {
             }
             case "CLEAR" -> {
                 displayedReservationId = null;
+                bindingExpiresAt = null;
                 System.out.println("[SCREEN] 已清屏");
                 writeScreen("[SCREEN] 空闲");
             }
             default -> log.warn("[SIM] 未知指令类型：{}", envelope.getType());
+        }
+    }
+
+    private int unlockPulseMs(String payload) {
+        try {
+            int pulseMs = Integer.parseInt(field(payload, "pulseMs"));
+            return pulseMs > 0 ? pulseMs : 3000;
+        } catch (NumberFormatException e) {
+            return 3000;
         }
     }
 
@@ -162,24 +179,20 @@ public class DeviceSimulator {
     // 校验
     // ====================================================================
 
-    /** 只判断通过与否（snapshot 用）。 */
-    private boolean verifyCommon(MqttEnvelope envelope, boolean dedup) {
-        return verifyCommonReject(envelope) == null;
-    }
-
     /**
      * 设备端五步校验，返回拒绝码；通过时返回 {@code null}。
      *
      * <p>顺序与计划 6.2 一致，且**先验签再判过期**：不能让攻击者用过期时间探测密钥。
      */
-    private String verifyCommonReject(MqttEnvelope envelope) {
+    private String verifyCommonReject(MqttEnvelope envelope, LocalDateTime now) {
         if (!properties.getDeviceCode().equals(envelope.getDeviceCode())) {
             return "ERR_DEVICE";
         }
         if (!envelope.verify(properties.getSecret())) {
             return "ERR_HMAC";
         }
-        if (isExpired(envelope.getExpiresAt())) {
+        LocalDateTime expires = parseTime(envelope.getExpiresAt());
+        if (expires == null || !now.isBefore(expires)) {
             return "ERR_EXPIRED";
         }
         if (envelope.getMsgId() != null && seenMsgIds.contains(envelope.getMsgId())) {
@@ -188,15 +201,33 @@ public class DeviceSimulator {
         return null;
     }
 
-    private boolean isExpired(String expiresAt) {
-        if (expiresAt == null) {
-            // 没有有效期的指令一律拒绝：一次性指令必须能过期，否则等于永久授权
-            return true;
+    private String verifyBinding(MqttEnvelope envelope, LocalDateTime now) {
+        Long reservationId = envelope.getReservationId();
+        if ("UNLOCK".equals(envelope.getType())) {
+            if ("ADMIN_TEST".equals(field(envelope.getPayload(), "reason"))) {
+                return reservationId == null ? null : "ERR_BIND";
+            }
+            if (reservationId == null || reservationId <= 0 || !reservationId.equals(displayedReservationId)) {
+                return "ERR_BIND";
+            }
+            LocalDateTime end = parseTime(field(envelope.getPayload(), "end"));
+            if (end == null || !now.isBefore(end)) {
+                return "ERR_EXPIRED";
+            }
+            return bindingExpiresAt != null && now.isBefore(bindingExpiresAt) ? null : "ERR_BIND";
+        }
+        return reservationId != null && displayedReservationId != null
+                && !reservationId.equals(displayedReservationId) ? "ERR_BIND" : null;
+    }
+
+    private LocalDateTime parseTime(String value) {
+        if (value == null) {
+            return null;
         }
         try {
-            return !LocalDateTime.now(clock).isBefore(LocalDateTime.parse(expiresAt, ISO));
-        } catch (RuntimeException e) {
-            return true;
+            return LocalDateTime.parse(value, ISO);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
         }
     }
 
@@ -276,7 +307,7 @@ public class DeviceSimulator {
         return lastSnapshotPayload;
     }
 
-    public int seenMsgCount() {
+    public synchronized int seenMsgCount() {
         return seenMsgIds.size();
     }
 }

@@ -7,6 +7,7 @@ import com.wyc.demo03.entity.Appeal;
 import com.wyc.demo03.entity.CreditLog;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.entity.User;
+import com.wyc.demo03.mapper.AppealMapper;
 import com.wyc.demo03.mapper.CreditAccountMapper;
 import com.wyc.demo03.mapper.CreditLogMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
@@ -19,16 +20,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Map;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 信用账本与申诉的真库集成测试。
@@ -38,12 +48,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @org.springframework.test.context.ActiveProfiles({"local", "test"})
 @SpringBootTest
+@AutoConfigureMockMvc
 @Transactional
 class CreditAndAppealIntegrationTest {
 
+    @Autowired private MockMvc mvc;
     @Autowired private ReservationService reservationService;
     @Autowired private CreditService creditService;
     @Autowired private AppealService appealService;
+    @Autowired private AppealMapper appealMapper;
     @Autowired private RuleConfigService ruleConfigService;
     @Autowired private ReservationMapper reservationMapper;
     @Autowired private CreditLogMapper creditLogMapper;
@@ -83,6 +96,16 @@ class CreditAndAppealIntegrationTest {
         r.setReservationStatus(ReservationStatus.APPROVED.code());
         reservationMapper.insert(r);
         return r;
+    }
+
+    private MockHttpSession browserSession(User user) {
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("Id", user.getId());
+        session.setAttribute("username", user.getUsername());
+        session.setAttribute("name", user.getName());
+        session.setAttribute("role", user.getRole());
+        session.setAttribute("_csrf", "test-token");
+        return session;
     }
 
     private int score() {
@@ -142,22 +165,55 @@ class CreditAndAppealIntegrationTest {
     }
 
     @Test
-    @DisplayName("申诉成立：写相反数流水对冲，分数回到原值，但单元不恢复")
-    void appealRevokeRestoresScore() {
+    @DisplayName("信用页提交扣分申诉，复核成立后只撤销该笔扣分及违规限制")
+    void appealRevokeRestoresScore() throws Exception {
         Reservation reservation = insertOverdue();
         reservationService.releaseNoShow(LocalDateTime.now());
-        assertEquals(90, score());
+        Reservation usedReservation = insertOverdue();
+        usedReservation.setReservationStatus(ReservationStatus.FINISHED.code());
+        reservationMapper.updateById(usedReservation);
+        reservationService.markViolation(usedReservation.getId(), adminId, "待核实的违规认定");
+        assertEquals(70, score());
+        assertEquals(1, reservationMapper.countActiveViolation(student.getId()));
 
-        CreditLog deduction = creditLogMapper.selectList(new LambdaQueryWrapper<CreditLog>()
+        CreditLog deduction = creditLogMapper.selectOne(new LambdaQueryWrapper<CreditLog>()
                 .eq(CreditLog::getUserId, student.getId())
-                .eq(CreditLog::getReasonCode, CreditLog.Reason.NO_SHOW.name()))
-                .get(0);
+                .eq(CreditLog::getReasonCode, CreditLog.Reason.VIOLATION.name()));
+        MockHttpSession studentSession = browserSession(student);
+        String formPath = "/appeal/new?type=CREDIT&targetId=" + deduction.getId();
+        String formLink = formPath.replace("&", "&amp;") + "\"";
+        mvc.perform(get("/credit").session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString(formLink)));
+        mvc.perform(get(formPath).session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("name=\"targetId\" value=\"" + deduction.getId() + "\"")));
+        mvc.perform(post("/appeal/submit").session(studentSession).param("_csrf", "test-token")
+                        .param("type", "CREDIT").param("targetId", deduction.getId().toString())
+                        .param("reason", "违规认定有误").param("evidence", "现场记录 <附件>"))
+                .andExpect(redirectedUrl("/appeal"));
 
-        Appeal appeal = appealService.submit(student.getId(), Appeal.TargetType.CREDIT,
-                deduction.getId(), "当天系统故障未能签到", null);
-        appealService.decide(appeal.getId(), adminId, Appeal.Status.REVOKED, "核实属实，撤销扣分");
+        Appeal appeal = appealMapper.selectOne(new LambdaQueryWrapper<Appeal>()
+                .eq(Appeal::getUserId, student.getId())
+                .eq(Appeal::getTargetType, Appeal.TargetType.CREDIT.name())
+                .eq(Appeal::getTargetId, deduction.getId()));
+        assertNotNull(appeal);
+        User reviewer = userService.lambdaQuery().eq(User::getUsername, "admin02").one();
+        MockHttpSession reviewerSession = browserSession(reviewer);
+        mvc.perform(get("/appeal/review").session(reviewerSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("现场记录 &lt;附件&gt;")));
+        mvc.perform(post("/appeal/decide").session(reviewerSession).param("_csrf", "test-token")
+                        .param("id", appeal.getId().toString()).param("status", "REVOKED")
+                        .param("note", "核实属实，撤销违规扣分"))
+                .andExpect(redirectedUrl("/appeal/review"));
+        mvc.perform(get("/credit").session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("/appeal#appeal-" + appeal.getId() + "\"")))
+                .andExpect(content().string(containsString("扣分已撤销")));
 
-        assertEquals(100, score(), "撤销后应回到 100");
+        assertEquals(90, score(), "只撤销违规扣分，保留未申诉的爽约扣分");
+        assertEquals(0, reservationMapper.countActiveViolation(student.getId()));
         assertEquals(1, countLogs(CreditLog.Reason.APPEAL_REVOKE));
 
         // ★ 关键：申诉成立只撤销扣分，绝不恢复时段。

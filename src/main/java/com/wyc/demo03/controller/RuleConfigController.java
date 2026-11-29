@@ -28,6 +28,7 @@ public class RuleConfigController {
         this.ruleConfigService = ruleConfigService;
     }
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     @GetMapping("/admin/rules")
     public String page(Model model) {
         model.addAttribute("params", ruleConfigService.currentParamsView());
@@ -51,7 +52,13 @@ public class RuleConfigController {
         }
         submitted.remove("note");
         try {
-            var version = ruleConfigService.publish(submitted, adminId, note);
+            int baseVersion;
+            try {
+                baseVersion = Integer.parseInt(form.get("_baseVersion"));
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("页面版本无效，请刷新后重试");
+            }
+            var version = ruleConfigService.publish(submitted, adminId, note, baseVersion);
             ra.addFlashAttribute("info", "已发布规则版本 v" + version.getVersionNo());
             ra.addFlashAttribute("infoType", "success");
         } catch (IllegalArgumentException ex) {

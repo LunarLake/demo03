@@ -1,6 +1,7 @@
 package com.wyc.demo03.service.impl;
 
 import com.wyc.demo03.config.DoorProperties;
+import com.wyc.demo03.device.DeviceNotifier;
 import com.wyc.demo03.device.DispatchResult;
 import com.wyc.demo03.device.DoorController;
 import com.wyc.demo03.domain.ReservationStatus;
@@ -13,6 +14,7 @@ import com.wyc.demo03.mapper.DeviceMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
 import com.wyc.demo03.service.AccessService;
 import com.wyc.demo03.service.DeviceCommandService;
+import com.wyc.demo03.service.DeviceCommandService.CommandOutcome;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -43,6 +45,7 @@ public class AccessServiceImpl implements AccessService {
     private final AccessLogMapper accessLogMapper;
     private final DeviceCommandService deviceCommandService;
     private final DoorController doorController;
+    private final DeviceNotifier deviceNotifier;
     private final DoorProperties doorProperties;
     private final Clock clock;
     private final TransactionTemplate transactionTemplate;
@@ -109,6 +112,11 @@ public class AccessServiceImpl implements AccessService {
         return reservationId == null ? List.of() : accessLogMapper.findByReservationId(reservationId);
     }
 
+    @Override
+    public List<DeviceCommand> recentCommands(Long reservationId) {
+        return reservationId == null ? List.of() : deviceCommandService.recentByReservation(reservationId);
+    }
+
     // ====================================================================
 
     private UnlockResult unlock(Reservation r, Long userId, String ip, String reason) {
@@ -125,52 +133,56 @@ public class AccessServiceImpl implements AccessService {
         // 1) 授权：只写库。事务边界到这里为止（入库指令 + 记录"服务端已放行"）
         DeviceCommand command = transactionTemplate.execute(status -> {
             DeviceCommand cmd = deviceCommandService.issue(device.getId(), r.getId(),
-                    DeviceCommand.Type.UNLOCK, payload(r, userId, reason), doorProperties.getTtlSeconds());
+                    DeviceCommand.Type.UNLOCK, payload(r, userId, reason),
+                    doorProperties.getTtlSeconds(), r.getEndTime());
             // 已授权就记 granted=1：即使回执还没到，"服务端已放行"这个事实也要留痕
             record(r, userId, device.getId(), cmd.getId(), ip, null);
             return cmd;
         });
 
         // 2) 投递：MQTT 发布不可回滚，必须放在事务提交之后
-        DispatchResult dispatch = deliver(device, command);
+        CommandOutcome outcome = deliver(device, command, r.getRoomId(), userId);
 
-        return switch (dispatch) {
-            case ACKED -> UnlockResult.granted(command.getMsgId(), "ACKED", "门禁已开锁，请推门进入");
-            case SENT -> UnlockResult.granted(command.getMsgId(), "SENT", "开门指令已下发，等待门禁确认");
-            case FAILED -> UnlockResult.granted(command.getMsgId(), "FAILED",
-                    "已授权，但指令未能下发到门禁，请联系管理员或使用机械释放杆");
+        return switch (outcome.status()) {
+            case "ACKED" -> UnlockResult.granted(command.getMsgId(), "ACKED", "门禁已确认执行开锁");
+            case "SENT" -> UnlockResult.granted(command.getMsgId(), "SENT", "开门指令已下发，等待门禁确认");
+            case "SIMULATED" -> UnlockResult.granted(command.getMsgId(), "SIMULATED", "开门指令已由日志模拟通道记录");
+            case "EXPIRED" -> UnlockResult.granted(command.getMsgId(), "EXPIRED", "开门指令已超时，请联系管理员");
+            default -> UnlockResult.granted(command.getMsgId(), "FAILED", failureMessage(outcome.resultCode()));
         };
     }
 
-    /**
-     * 投递并结算。**必须在授权事务提交之后调用。**
-     *
-     * <p>{@code markSent} 只接受 PENDING 状态：返回 false 说明这条指令已经投递过或已过期，
-     * 此时不得再驱动一次电控锁，否则一次点击可能在设备侧执行两次。
-     */
-    private DispatchResult deliver(Device device, DeviceCommand command) {
-        if (!deviceCommandService.markSent(command.getMsgId())) {
-            log.info("开门指令重复投递被忽略：msgId={}", command.getMsgId());
-            return DispatchResult.SENT;
+    private String failureMessage(String resultCode) {
+        if (resultCode == null || "DISPATCH_FAILED".equals(resultCode)) {
+            return "已授权，开门指令下发失败，请联系管理员";
+        }
+        if ("AUTHORIZATION_ENDED".equals(resultCode)) {
+            return "开门授权已失效，请联系管理员";
+        }
+        return "设备拒绝执行开门指令（" + resultCode + "），请联系管理员";
+    }
+
+    /** 投递并结算。必须在授权事务提交之后调用。 */
+    private CommandOutcome deliver(Device device, DeviceCommand command, Long roomId, Long userId) {
+        String msgId = command.getMsgId();
+        if (!deviceCommandService.markSent(msgId)) {
+            return deviceCommandService.commandOutcome(msgId);
+        }
+
+        // 从已提交的数据同步当前绑定，首次签到时快照应为 CHECKED_IN。
+        deviceNotifier.refresh(roomId);
+        Reservation current = reservationMapper.selectById(command.getReservationId());
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (current == null || !userId.equals(current.getUserId()) || !roomId.equals(current.getRoomId())
+                || current.statusOrNull() != ReservationStatus.CHECKED_IN
+                || now.isBefore(current.getStartTime()) || !now.isBefore(command.getExpiresAt())
+                || command.getExpiresAt().isAfter(current.getEndTime())) {
+            deviceCommandService.ack(msgId, DeviceCommand.Status.FAILED, "AUTHORIZATION_ENDED");
+            return deviceCommandService.commandOutcome(msgId);
         }
 
         DispatchResult dispatch = doorController.dispatch(device, command);
-
-        if (dispatch == DispatchResult.ACKED) {
-            // 只有"设备已确认"才结算 ACKED；SENT 必须等回执，否则会把没开锁说成开锁
-            deviceCommandService.ack(command.getMsgId(), DeviceCommand.Status.ACKED, "OK");
-        } else if (dispatch == DispatchResult.FAILED) {
-            // 根本没发出去：立刻结算为 FAILED，不留一条"假 SENT"等到过期
-            deviceCommandService.ack(command.getMsgId(), DeviceCommand.Status.FAILED, "DISPATCH_FAILED");
-        } else if (dispatch == DispatchResult.SENT) {
-            // 回执可能在 dispatch 返回前就到了（进程内总线、或设备响应极快）。
-            // 回查一次库：状态确实变成 ACKED 才对外声称已开锁，否则如实说"等待确认"。
-            DeviceCommand latest = deviceCommandService.findByMsgId(command.getMsgId());
-            if (latest != null && DeviceCommand.Status.ACKED.name().equals(latest.getStatus())) {
-                dispatch = DispatchResult.ACKED;
-            }
-        }
-        return dispatch;
+        return deviceCommandService.settleDispatch(msgId, dispatch);
     }
 
     /**

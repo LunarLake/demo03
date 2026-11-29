@@ -9,7 +9,7 @@ import java.util.Map;
 public interface AttendanceRecordService extends IService<AttendanceRecord> {
     // 根据预约 ID 查找对应的签到记录（一个预约对应一条签到记录）
     AttendanceRecord findByReservationId(Long reservationId);
-    // 统计今日签到人数（签到时间在当天 00:00:00 到 23:59:59 之间的记录数）
+    // 统计应用时钟所处日期的成功签到记录数
     int countTodayCheckIn();
     /**
      * 预约出勤分布统计。

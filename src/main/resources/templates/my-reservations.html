@@ -53,7 +53,7 @@
                   class="nav-link"
                   th:classappend="${status != null and status == 2} ? 'active'"
                   th:href="@{/my-reservations(status=2)}"
-                  >已结束</a
+                  >已办结</a
                 >
               </li>
             </ul>
@@ -76,7 +76,12 @@
                 </tr>
               </thead>
               <tbody>
-                <tr th:each="r : ${reservationPage.records}">
+                <tr th:each="r : ${reservationPage.records}"
+                    th:with="beforeStart=${viewNow.isBefore(r['start_time'])},
+                             beforeEnd=${viewNow.isBefore(r['end_time'])},
+                             checkinDeadline=${checkinPolicy.checkinDeadline(r['start_time'], r['end_time'])},
+                             beforeCheckinDeadline=${viewNow.isBefore(checkinDeadline)},
+                             attended=${r['attend_status'] == 1}">
                   <td th:text="${r.roomName}"></td>
                   <td
                     th:text="${r['attendee_count'] != null ? r['attendee_count'] : '-'}"
@@ -136,28 +141,28 @@
                   <td class="text-muted small text-nowrap">门禁屏幕</td>
                   <td>
                     <span
-                      th:if="${r['attend_status'] != null and r['attend_status'] == 1}"
+                      th:if="${attended or r['reservation_status'] == 6}"
                       class="badge bg-success"
                       >已签到</span
                     >
-                    <span
-                      th:if="${r['reservation_status'] == 1 and (r['attend_status'] == null or r['attend_status'] == 0)}"
-                      th:with="now=${#temporals.format(#temporals.createNow(), 'yyyy-MM-dd HH:mm')}, end=${#temporals.format(r['end_time'], 'yyyy-MM-dd HH:mm')}"
-                      class="badge"
-                      th:classappend="${now > end} ? 'bg-danger' : 'bg-secondary'"
-                      th:text="${now > end} ? '缺席' : '未签到'"
-                    ></span>
+                    <th:block th:if="${r['reservation_status'] == 1 and !attended}">
+                      <span th:if="${beforeStart}" class="text-muted small text-nowrap"
+                            th:text="|${#temporals.format(r['start_time'], 'HH:mm')} 开始签到|">等待签到</span>
+                      <span th:if="${!beforeStart and beforeCheckinDeadline}" class="text-muted small text-nowrap"
+                            th:text="|${#temporals.format(checkinDeadline, 'HH:mm')} 前签到|">未签到</span>
+                      <span th:unless="${beforeCheckinDeadline}" class="badge bg-danger">签到已截止</span>
+                    </th:block>
                   </td>
                   <td>
                     <a
-                      th:if="${r['reservation_status'] == 1 and (r['attend_status'] == null or r['attend_status'] == 0)}"
+                      th:if="${r['reservation_status'] == 1 and !attended and !beforeStart and beforeCheckinDeadline}"
                       th:href="@{/reservation/check-in/{id}(id=${r.id})}"
                       class="btn btn-sm btn-outline-success"
                     >
                       签到
                     </a>
                     <form
-                      th:if="${(r['reservation_status'] == 0 or r['reservation_status'] == 1) and (r['attend_status'] == null or r['attend_status'] == 0)}"
+                      th:if="${(r['reservation_status'] == 0 or r['reservation_status'] == 1) and !attended and beforeStart}"
                       th:action="@{/reservation/cancel/{id}(id=${r.id})}"
                       method="post"
                       style="display: inline"
@@ -176,10 +181,17 @@
                       th:href="@{/appeal/new(type='RESERVATION', targetId=${r.id})}"
                       class="btn btn-sm btn-outline-secondary"
                     >
-                      申诉
+                      申诉预约处理
                     </a>
+                    <a th:if="${r['reservation_status'] == 5}"
+                       th:href="@{/credit#credit-ledger}"
+                       class="btn btn-sm btn-outline-secondary">
+                      前往信用流水申诉扣分
+                    </a>
+                    <span th:if="${r['reservation_status'] == 0 and !beforeStart}" class="text-muted small">已开始，等待系统释放</span>
+                    <span th:if="${r['reservation_status'] == 6 and !beforeEnd}" class="text-muted small">开门时段已结束</span>
                     <form
-                      th:if="${r['reservation_status'] == 6}"
+                      th:if="${r['reservation_status'] == 6 and !beforeStart and beforeEnd}"
                       th:action="@{/reservation/open-door/{id}(id=${r.id})}"
                       method="post"
                       style="display: inline"

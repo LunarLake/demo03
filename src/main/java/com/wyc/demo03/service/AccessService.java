@@ -1,7 +1,7 @@
 package com.wyc.demo03.service;
 
 import com.wyc.demo03.entity.AccessLog;
-import com.wyc.demo03.entity.Reservation;
+import com.wyc.demo03.entity.DeviceCommand;
 
 import java.util.List;
 
@@ -28,7 +28,8 @@ public interface AccessService {
      * @param denyReason    拒绝原因码（granted=false 时有值）
      * @param message       面向用户的说明
      * @param msgId         指令唯一标识（granted 时有值）
-     * @param commandStatus 指令状态：ACKED（设备已回执）/ SENT（已下发待回执）
+     * @param commandStatus 指令状态：ACKED（设备已确认）、SENT（待回执）、FAILED（失败）、
+     *                      EXPIRED（已超时）、SIMULATED（日志模拟已记录）
      */
     record UnlockResult(boolean granted, String denyReason, String message,
                         String msgId, String commandStatus) {
@@ -41,7 +42,7 @@ public interface AccessService {
             return new UnlockResult(true, null, message, msgId, status);
         }
 
-        /** 设备是否已确认开锁（false 表示指令已发出但还没回执）。 */
+        /** 设备是否已确认执行开锁指令。 */
         public boolean acknowledged() {
             return granted && "ACKED".equals(commandStatus);
         }
@@ -68,4 +69,7 @@ public interface AccessService {
 
     /** 某预约的开门记录，最新的在前。 */
     List<AccessLog> recentLogs(Long reservationId);
+
+    /** 某预约的设备指令及设备回执，最新的在前。 */
+    List<DeviceCommand> recentCommands(Long reservationId);
 }

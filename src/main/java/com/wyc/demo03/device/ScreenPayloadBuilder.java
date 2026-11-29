@@ -41,15 +41,21 @@ public class ScreenPayloadBuilder {
         StringBuilder sb = new StringBuilder();
         sb.append("reservation=").append(reservation.getId());
         sb.append(";status=").append(status == null ? "UNKNOWN" : status.name());
-        if (reservation.getStartTime() != null) {
-            sb.append(";startsAt=").append(reservation.getStartTime().format(ISO));
+        LocalDateTime start = reservation.getStartTime();
+        LocalDateTime end = reservation.getEndTime();
+        LocalDateTime deadline = start == null ? null : slotProperties.checkinDeadline(start, end);
+        if (start != null) {
+            sb.append(";startsAt=").append(start.format(ISO));
         }
-        if (reservation.getEndTime() != null) {
-            sb.append(";endsAt=").append(reservation.getEndTime().format(ISO));
+        if (end != null) {
+            sb.append(";endsAt=").append(end.format(ISO));
         }
-        sb.append(";remain=").append(remainText(reservation.getEndTime()));
+        if (deadline != null) {
+            sb.append(";checkinDeadline=").append(deadline.format(ISO));
+        }
+        sb.append(";remain=").append(remainText(end));
 
-        if (status == ReservationStatus.APPROVED && inCheckinWindow(reservation, now)) {
+        if (status == ReservationStatus.APPROVED && inCheckinWindow(start, deadline, now)) {
             CheckinCode code = checkinCodeService.findByReservationId(reservation.getId());
             if (code != null && code.isActive()) {
                 sb.append(";code=").append(code.getCode());
@@ -58,17 +64,24 @@ public class ScreenPayloadBuilder {
         return sb.toString();
     }
 
+    /** 空闲时预告当天下一场，快照保持无预约绑定。 */
+    public String freeWithNext(Reservation next) {
+        if (next == null) {
+            return "status=FREE";
+        }
+        return "status=FREE;nextStartsAt=" + next.getStartTime().format(ISO)
+                + ";nextEndsAt=" + next.getEndTime().format(ISO);
+    }
+
     /** 签到窗口 {@code [开始, min(开始+窗口, 结束))}：开始包含、截止不包含。 */
     public boolean inCheckinWindow(Reservation r, LocalDateTime now) {
         LocalDateTime start = r.getStartTime();
-        if (start == null || now.isBefore(start)) {
-            return false;
-        }
-        LocalDateTime end = start.plusMinutes(slotProperties.getCheckinWindowMinutes());
-        if (r.getEndTime() != null && end.isAfter(r.getEndTime())) {
-            end = r.getEndTime();
-        }
-        return now.isBefore(end);
+        return start != null && inCheckinWindow(start,
+                slotProperties.checkinDeadline(start, r.getEndTime()), now);
+    }
+
+    private boolean inCheckinWindow(LocalDateTime start, LocalDateTime deadline, LocalDateTime now) {
+        return deadline != null && !now.isBefore(start) && now.isBefore(deadline);
     }
 
     /** 剩余时间 {@code mm:ss}；已结束则 00:00。 */

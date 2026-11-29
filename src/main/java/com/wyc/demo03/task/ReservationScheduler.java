@@ -13,18 +13,19 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * 预约状态收敛（每 60 秒一次，文档 3.2.4）。
  *
- * <p>四件事按"先释放、再结束、最后提醒"的顺序做，避免同一笔预约在同一轮里
- * 既被判爽约又被判结束：
+ * <p>收敛步骤依次执行，各阶段独立记录失败：
  * <ol>
  *   <li>待审批到了开始时刻仍未处理 → 超时释放</li>
  *   <li>已通过但签到截止（开始后 5 分钟）仍未签到 → 超时释放</li>
  *   <li>到达结束时刻 → 已结束</li>
- *   <li>结束前 5 分钟 → 登记提醒（P5 接设备后在此下发屏幕/蜂鸣）</li>
- *   <li>刷新全部房间的屏幕快照（窗口切换不是事件，没有它屏幕不会翻页，见 BUG-002）</li>
+ *   <li>结束前 5 分钟 → 登记并下发提醒</li>
+ *   <li>全量补发屏幕快照，恢复丢失或过期的快照</li>
+ *   <li>结算过期的开门指令</li>
  * </ol>
  *
  * <p>扫描存在最多一个周期（约 60 秒）的正常延迟。因此<b>授权判定不依赖定时任务是否已跑</b>：
@@ -44,25 +45,29 @@ public class ReservationScheduler {
     @Scheduled(fixedDelay = 60_000)
     public void converge() {
         LocalDateTime now = LocalDateTime.now(clock);
-        try {
-            int pending = reservationService.releasePendingStarted(now);
-            int noShow = reservationService.releaseNoShow(now);
-            int finished = reservationService.finishExpired(now);
-            List<Reservation> reminded = reservationService.remindEnding(now);
-            int pushed = pushReminders(reminded);
-            // 屏幕按"当前时刻"翻页：上一场结束、下一场开始、进入/离开签到窗口
-            // 都不对应任何一笔业务事件，只能靠这一轮兜底（BUG-002）
+        int pending = runStage("待审批释放", () -> reservationService.releasePendingStarted(now), 0);
+        int noShow = runStage("爽约释放", () -> reservationService.releaseNoShow(now), 0);
+        int finished = runStage("到期结束", () -> reservationService.finishExpired(now), 0);
+        List<Reservation> reminded = runStage("登记结束提醒", () -> reservationService.remindEnding(now), List.of());
+        int pushed = runStage("下发结束提醒", () -> pushReminders(reminded), 0);
+        runStage("全量刷新屏幕", () -> {
             deviceNotifier.refreshAll();
-            // 超时未回执的开门指令置 EXPIRED：过期指令不得再被执行
-            int expired = deviceCommandService.expireOverdue(now);
+            return null;
+        }, null);
+        int expired = runStage("指令过期", () -> deviceCommandService.expireOverdue(now), 0);
 
-            if (pending > 0 || noShow > 0 || finished > 0 || !reminded.isEmpty() || expired > 0) {
-                log.info("预约状态收敛：待审批释放 {}，爽约释放 {}，到期结束 {}，提醒 {}（已下发 {}），指令过期 {}",
-                        pending, noShow, finished, reminded.size(), pushed, expired);
-            }
+        if (pending > 0 || noShow > 0 || finished > 0 || !reminded.isEmpty() || expired > 0) {
+            log.info("预约状态收敛：待审批释放 {}，爽约释放 {}，到期结束 {}，提醒 {}（已下发 {}），指令过期 {}",
+                    pending, noShow, finished, reminded.size(), pushed, expired);
+        }
+    }
+
+    private <T> T runStage(String stage, Supplier<T> action, T fallback) {
+        try {
+            return action.get();
         } catch (RuntimeException e) {
-            // 单轮失败不能终止调度：把异常吞掉并记录，下一轮会重试（所有操作都是幂等的）
-            log.error("预约状态收敛失败，将在下一轮重试", e);
+            log.error("预约状态收敛阶段失败：{}", stage, e);
+            return fallback;
         }
     }
 

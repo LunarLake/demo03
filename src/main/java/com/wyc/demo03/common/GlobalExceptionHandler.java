@@ -24,7 +24,7 @@ public class GlobalExceptionHandler {
         // 服务端记录完整堆栈，便于排查；对外只给通用提示，不泄露内部细节
         log.error("请求处理异常: {} {}", request.getMethod(), request.getRequestURI(), e);
 
-        if (request.getRequestURI().startsWith("/api/")) {
+        if (ApiResponse.matches(request)) {
             return ApiResponse.fail("服务器内部错误，请稍后重试");
         }
         response.sendRedirect("/");

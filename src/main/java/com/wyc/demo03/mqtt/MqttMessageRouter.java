@@ -62,7 +62,7 @@ public class MqttMessageRouter {
             return;
         }
         String resultCode = field(envelope.getPayload(), "resultCode");
-        if (resultCode == null) {
+        if (resultCode == null || resultCode.isBlank() || resultCode.length() > 40) {
             resultCode = "UNKNOWN";
         }
         DeviceCommand.Status status = "OK".equals(resultCode)
@@ -72,11 +72,10 @@ public class MqttMessageRouter {
         boolean updated = deviceCommandService.ackFromDevice(
                 envelope.getMsgId(), status, resultCode, device.getId());
         if (updated) {
-            log.info("收到回执：device={} msgId={} result={}",
+            log.info("已记录设备回执：device={} msgId={} result={}",
                     device.getDeviceCode(), envelope.getMsgId(), resultCode);
         } else {
-            // 指令已过期或已结算，迟到回执不改变状态（幂等）
-            log.info("忽略迟到/重复回执：device={} msgId={} result={}",
+            log.info("未记录设备回执：device={} msgId={} result={}",
                     device.getDeviceCode(), envelope.getMsgId(), resultCode);
         }
     }

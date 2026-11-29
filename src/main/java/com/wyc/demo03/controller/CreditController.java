@@ -10,6 +10,9 @@ import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+
 /**
  * 我的信用分。
  *
@@ -21,10 +24,12 @@ public class CreditController {
 
     private final CreditService creditService;
     private final RuleConfigService ruleConfigService;
+    private final Clock clock;
 
-    public CreditController(CreditService creditService, RuleConfigService ruleConfigService) {
+    public CreditController(CreditService creditService, RuleConfigService ruleConfigService, Clock clock) {
         this.creditService = creditService;
         this.ruleConfigService = ruleConfigService;
+        this.clock = clock;
     }
 
     @GetMapping("/credit")
@@ -35,6 +40,7 @@ public class CreditController {
 
         model.addAttribute("account", account);
         model.addAttribute("logs", creditService.recentLogs(userId, 50));
+        model.addAttribute("creditAppealCutoff", LocalDateTime.now(clock).minusDays(7));
         model.addAttribute("reasons", CreditLog.Reason.values());
         // 三个阈值单独传：模板里直接 ${autoCredit} 比穿透 record 属性稳妥
         model.addAttribute("autoCredit", params.autoApproveCredit());

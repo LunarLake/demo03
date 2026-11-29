@@ -97,6 +97,8 @@ class PahoMqttGatewayTest {
                     ArgumentCaptor.forClass(MqttCallbackExtended.class);
             verify(client).setCallback(callback.capture());
             callback.getValue().connectComplete(true, "tcp://127.0.0.1:1883");
+            verify(client).subscribe(eq(TOPIC), eq(1), any(IMqttMessageListener.class));
+            gateway.restoreSubscriptions();
 
             verify(client, times(2)).subscribe(eq(TOPIC), eq(1), any(IMqttMessageListener.class));
 
@@ -104,6 +106,31 @@ class PahoMqttGatewayTest {
             listener.getValue().messageArrived("room/ROOM-A-01/ack",
                     new MqttMessage("ok".getBytes(StandardCharsets.UTF_8)));
             assertEquals(List.of("ok"), received, "恢复后的订阅要能真的收到心跳/回执");
+        }
+    }
+
+    @Test
+    void retriesOnlyFailedSubscriptionBeforeAnnouncingReadiness() throws Exception {
+        String heartbeat = "room/+/heartbeat";
+        List<MqttConnectedEvent> events = new ArrayList<>();
+        try (MockedConstruction<MqttClient> mocked = mockConstruction(MqttClient.class, (mock, context) -> {
+            when(mock.isConnected()).thenReturn(true);
+            doThrow(new MqttException(MqttException.REASON_CODE_SUBSCRIBE_FAILED)).doNothing()
+                    .when(mock).subscribe(eq(TOPIC), eq(1), any(IMqttMessageListener.class));
+        })) {
+            PahoMqttGateway gateway = new PahoMqttGateway(props(), e -> events.add((MqttConnectedEvent) e));
+            gateway.subscribe(TOPIC, 1, payload -> { });
+            gateway.subscribe(heartbeat, 0, payload -> { });
+            gateway.connectWithRetry();
+            assertTrue(events.isEmpty());
+
+            gateway.restoreSubscriptions();
+            gateway.restoreSubscriptions();
+
+            MqttClient client = mocked.constructed().get(0);
+            verify(client, times(2)).subscribe(eq(TOPIC), eq(1), any(IMqttMessageListener.class));
+            verify(client).subscribe(eq(heartbeat), eq(0), any(IMqttMessageListener.class));
+            assertEquals(1, events.size());
         }
     }
 
@@ -202,9 +229,11 @@ class PahoMqttGatewayTest {
             verify(client).setCallback(cb.capture());
 
             cb.getValue().connectComplete(true, "tcp://127.0.0.1:1883");
+            assertEquals(1, events.size(), "回调线程只登记重连");
+            gateway.restoreSubscriptions();
 
-            assertEquals(1, events.size(), "重连也要发，retained 在 Broker 重启后已丢失");
-            assertEquals(true, events.get(0).reconnect());
+            assertEquals(2, events.size(), "重连订阅完成后补发快照");
+            assertEquals(true, events.get(1).reconnect());
         }
     }
 }

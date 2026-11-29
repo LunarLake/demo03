@@ -1,5 +1,6 @@
 package com.wyc.demo03.service.impl;
 
+import cn.hutool.core.lang.Validator;
 import cn.hutool.crypto.digest.BCrypt;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.wyc.demo03.common.RoleConstant;
@@ -47,21 +48,29 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (!verifyPassword(user, oldPassword)) {
             return "wrong_password";
         }
-        user.setPassword(BCrypt.hashpw(newPassword));
-        updateById(user);
-        return "success";
+        int updated = baseMapper.updatePasswordIfCurrent(userId, user.getPassword(), BCrypt.hashpw(newPassword));
+        return updated > 0 ? "success" : "password_conflict";
     }
 
     @Override
     public String updateProfile(Long userId, String name, String email) {
-        User user = getById(userId);
-        if (user == null) {
-            return "user_not_found";
+        String normalizedName = name == null ? null : name.trim();
+        String normalizedEmail = email == null ? null : email.trim();
+        if (normalizedName != null && (normalizedName.isBlank()
+                || normalizedName.codePointCount(0, normalizedName.length()) > 50)) {
+            return "invalid_name";
         }
-        user.setName(name);
-        user.setEmail(email);
-        updateById(user);
-        return "success";
+        if (normalizedEmail != null && !normalizedEmail.isEmpty()
+                && (normalizedEmail.codePointCount(0, normalizedEmail.length()) > 100
+                    || !Validator.isEmail(normalizedEmail))) {
+            return "invalid_email";
+        }
+        if ((normalizedName != null || normalizedEmail != null)
+                && baseMapper.updateProfileFields(userId, normalizedName, normalizedEmail) > 0) {
+            return "success";
+        }
+        // 无字段可写或新旧值相同，也要区分成功与用户不存在。
+        return getById(userId) == null ? "user_not_found" : "success";
     }
 
     /**

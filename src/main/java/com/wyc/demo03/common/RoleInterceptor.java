@@ -12,7 +12,11 @@ public class RoleInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         String username = (String) request.getSession().getAttribute("username");
         if (username == null) {
-            response.sendRedirect("/login");
+            if (ApiResponse.matches(request)) {
+                ApiResponse.writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "登录已失效，请重新登录后再试");
+            } else {
+                response.sendRedirect("/login");
+            }
             return false;
         }
         return true;

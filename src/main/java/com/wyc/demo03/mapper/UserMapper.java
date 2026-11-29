@@ -5,11 +5,31 @@ import com.wyc.demo03.entity.User;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface UserMapper extends BaseMapper<User> {
     @Select("SELECT * FROM t_user WHERE username=#{username}")
     User findByUsername(String username);
+
+    @Update("""
+            <script>
+              UPDATE t_user
+              <set>
+                <if test="name != null">name = #{name},</if>
+                <if test="email != null">email = #{email},</if>
+              </set>
+              WHERE id = #{id}
+            </script>
+            """)
+    int updateProfileFields(@Param("id") Long id, @Param("name") String name, @Param("email") String email);
+
+    @Update("""
+            UPDATE t_user SET password = #{newHash}
+            WHERE id = #{id} AND CAST(password AS BINARY) = CAST(#{oldHash} AS BINARY)
+            """)
+    int updatePasswordIfCurrent(@Param("id") Long id, @Param("oldHash") String oldHash,
+                                @Param("newHash") String newHash);
 
     /**
      * 对用户行加排他锁，把"同一用户的并发提交"串行化。

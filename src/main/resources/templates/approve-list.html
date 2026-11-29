@@ -119,6 +119,25 @@
             </div>
           </div>
         </div>
+        <div class="card summary-card mt-3" th:if="${recentUsedReservations != null and !#lists.isEmpty(recentUsedReservations)}">
+          <div class="card-header bg-white border-0">
+            <h2 class="h5 mb-0">最近使用记录（最多 50 笔）</h2>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-sm mb-0 align-middle">
+              <thead><tr><th>申请人</th><th>会议室</th><th>开始</th><th>结束</th><th>详情</th></tr></thead>
+              <tbody>
+                <tr th:each="r : ${recentUsedReservations}">
+                  <td th:text="${r.userName}"></td>
+                  <td th:text="${r.roomName}"></td>
+                  <td th:text="${#temporals.format(r['start_time'], 'MM-dd HH:mm')}"></td>
+                  <td th:text="${#temporals.format(r['end_time'], 'MM-dd HH:mm')}"></td>
+                  <td><a th:href="@{/reservation/detail/{id}(id=${r.id})}">使用记录</a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </main>
     <th:block th:replace="~{fragments/common-scripts :: scripts}"></th:block>

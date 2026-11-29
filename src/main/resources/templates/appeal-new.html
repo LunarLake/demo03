@@ -56,15 +56,21 @@
                       maxlength="500"
                       placeholder="例如：现场照片已发辅导员 / 会议纪要链接"
                     />
-                    <div class="form-text">一期不支持上传文件，请填写可核实的说明或链接。</div>
+                    <div class="form-text">请填写可核实的说明或链接，最多 500 字。</div>
                   </div>
 
                   <div class="alert alert-light border small mb-3">
                     每项结果只能申诉一次；受理后 3 个工作日内给出书面结论。
+                    <div th:if="${type == 'CREDIT'}">信用申诉获全额支持时，系统撤销该笔扣分。</div>
+                    <div th:if="${type == 'RESERVATION'}">
+                      预约申诉仅记录复核结论。如对扣分有异议，请对相应的
+                      <a th:href="@{/credit#credit-ledger}">信用流水</a>提交申诉。
+                    </div>
                   </div>
 
                   <button type="submit" class="btn btn-primary">提交申诉</button>
-                  <a th:href="@{/appeal}" class="btn btn-outline-secondary">返回</a>
+                  <a th:if="${type == 'CREDIT'}" th:href="@{/credit#credit-ledger}" class="btn btn-outline-secondary">返回信用流水</a>
+                  <a th:unless="${type == 'CREDIT'}" th:href="@{/appeal}" class="btn btn-outline-secondary">返回</a>
                 </form>
               </div>
             </div>

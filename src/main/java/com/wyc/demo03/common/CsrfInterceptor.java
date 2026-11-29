@@ -32,7 +32,7 @@ public class CsrfInterceptor implements HandlerInterceptor {
         // 登录页的 _csrf 就会渲染成空值，表现为"密码正确也登不进去"且毫无提示。
         if (session == null) {
             if ("POST".equalsIgnoreCase(request.getMethod())) {
-                return reject(response);
+                return reject(request, response);
             }
             session = request.getSession(true);
         }
@@ -54,14 +54,18 @@ public class CsrfInterceptor implements HandlerInterceptor {
                 submitted = request.getHeader(HEADER_NAME);
             }
             if (!token.equals(submitted)) {
-                return reject(response);
+                return reject(request, response);
             }
         }
         return true;
     }
 
-    private boolean reject(HttpServletResponse response) throws Exception {
-        response.sendRedirect("/");
+    private boolean reject(HttpServletRequest request, HttpServletResponse response) throws Exception {
+        if (ApiResponse.matches(request)) {
+            ApiResponse.writeError(response, HttpServletResponse.SC_FORBIDDEN, "页面令牌已失效，请刷新页面后重试");
+        } else {
+            response.sendRedirect("/");
+        }
         return false;
     }
 

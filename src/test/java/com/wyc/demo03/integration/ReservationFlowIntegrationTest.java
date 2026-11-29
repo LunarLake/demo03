@@ -141,6 +141,22 @@ class ReservationFlowIntegrationTest {
     }
 
     @Test
+    void actualOverlapBlocksWhenOldSlotIndexesDoNotMatch() {
+        var pending = reservationService.submit(form(5), student.getId(), "STUDENT");
+        Reservation legacy = form(3);
+        legacy.setUserId(student.getId());
+        legacy.setReservationStatus(ReservationStatus.APPROVED.code());
+        reservationMapper.insert(legacy);
+        slotMapper.insert(com.wyc.demo03.entity.ReservationSlot.of(legacy.getId(), 1L,
+                slotStart.toLocalDate(), 0));
+
+        assertEquals("slot_conflict", reservationService.submit(form(3), student.getId(), "STUDENT").errorCode());
+        assertEquals("slot_conflict", reservationService.approve(pending.reservationId(), adminId).errorCode());
+        assertEquals(ReservationStatus.PENDING.code(),
+                reservationMapper.selectById(pending.reservationId()).getReservationStatus());
+    }
+
+    @Test
     @DisplayName("唯一键真的会挡住重复占用：单行插入同一单元直接 1062")
     void uniqueKeyRejectsDuplicateSlot() {
         var created = reservationService.submit(form(3), student.getId(), "STUDENT");
@@ -207,6 +223,8 @@ class ReservationFlowIntegrationTest {
 
         Reservation after = reservationMapper.selectById(r.getId());
         assertEquals(ReservationStatus.CHECKED_IN.code(), after.getReservationStatus());
+        assertNotNull(checkinCodeMapper.findByReservationId(r.getId()).getRevokedAt(),
+                "签到成功后应撤销签到码");
     }
 
     @Test

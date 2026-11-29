@@ -13,13 +13,21 @@ import com.wyc.demo03.support.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -39,9 +47,12 @@ class MqttRoundTripTest {
     private static final String DEVICE_CODE = "ROOM-A-01";
     private static final String SECRET = "test-secret";
     private static final LocalDateTime T0 = LocalDateTime.of(2026, 10, 21, 10, 0);
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final MutableClock clock = MutableClock.at(T0);
+
+    @TempDir private Path screenDir;
 
     private InProcessMqttGateway gateway;
     private MqttProperties mqttProperties;
@@ -64,7 +75,7 @@ class MqttRoundTripTest {
         simProps.setDeviceCode(DEVICE_CODE);
         simProps.setSecret(SECRET);
         simProps.setFailRate(0.0);
-        simProps.setScreenDir(System.getProperty("java.io.tmpdir") + "/demo03-sim");
+        simProps.setScreenDir(screenDir.toString());
 
         commandService = mock(DeviceCommandService.class);
         deviceMapper = mock(DeviceMapper.class);
@@ -78,7 +89,7 @@ class MqttRoundTripTest {
         when(deviceMapper.findByCode(DEVICE_CODE)).thenReturn(device);
 
         simulator = new DeviceSimulator(simProps, mqttProperties, gateway, objectMapper, clock);
-        door = new MqttDoorController(gateway, mqttProperties, objectMapper);
+        door = new MqttDoorController(gateway, mqttProperties, objectMapper, clock);
         router = new MqttMessageRouter(gateway, mqttProperties, deviceMapper, commandService,
                 objectMapper, clock);
 
@@ -93,10 +104,26 @@ class MqttRoundTripTest {
         c.setDeviceId(1L);
         c.setReservationId(reservationId);
         c.setCmdType(DeviceCommand.Type.UNLOCK.name());
-        c.setPayload("reservation=" + reservationId + ";reason=FIRST_CHECKIN;pulseMs=3000");
+        c.setPayload("reservation=" + reservationId + ";end=" + T0.plusMinutes(5).format(ISO)
+                + ";reason=FIRST_CHECKIN;pulseMs=3000");
         c.setIssuedAt(T0);
         c.setExpiresAt(expiresAt);
         return c;
+    }
+
+    private void snapshot(Long reservationId) {
+        MqttEnvelope snapshot = new MqttEnvelope();
+        snapshot.setV(1);
+        snapshot.setMsgId(java.util.UUID.randomUUID().toString());
+        snapshot.setType("DISPLAY");
+        snapshot.setDeviceCode(DEVICE_CODE);
+        snapshot.setReservationId(reservationId);
+        snapshot.setIssuedAt(T0.format(ISO));
+        snapshot.setExpiresAt(T0.plusMinutes(10).format(ISO));
+        snapshot.setPayload(reservationId == null ? "status=FREE" :
+                "reservation=" + reservationId + ";status=CHECKED_IN;endsAt=" + T0.plusMinutes(5).format(ISO));
+        snapshot.setHmac(snapshot.sign(SECRET));
+        gateway.publish(MqttTopics.snapshot(DEVICE_CODE), toJson(snapshot), 1, true);
     }
 
     private void assertAckSettled(String msgId, DeviceCommand.Status expected) {
@@ -108,6 +135,7 @@ class MqttRoundTripTest {
     @Test
     @DisplayName("正常链路：发布开锁 → 模拟器执行 → 回执 OK → 后端结算 ACKED")
     void happyPath() {
+        snapshot(42L);
         DeviceCommand cmd = command("msg-1", 42L, T0.plusSeconds(30));
 
         DispatchResult result = door.dispatch(device, cmd);
@@ -117,18 +145,43 @@ class MqttRoundTripTest {
     }
 
     @Test
-    @DisplayName("AC-17 过期指令：设备丢弃并回 ERR_EXPIRED，后端记为 FAILED")
-    void expiredCommandIsRejected() {
-        DeviceCommand cmd = command("msg-old", 42L, T0.minusSeconds(1));
+    @DisplayName("到达有效期的开锁指令不发布")
+    void expiredCommandIsNotPublished() {
+        DeviceCommand cmd = command("msg-old", 42L, T0.plusNanos(900_000_000));
 
-        door.dispatch(device, cmd);
+        assertEquals(DispatchResult.FAILED, door.dispatch(device, cmd));
+        verify(commandService, never()).ackFromDevice(eq("msg-old"), any(), anyString(), any());
+    }
 
-        assertAckSettled("msg-old", DeviceCommand.Status.FAILED);
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 1})
+    @DisplayName("已发布的预约指令在截止前有效，截止时和截止后均过期")
+    void deliveredAtReservationBoundary(int secondsFromEnd) {
+        snapshot(42L);
+        LocalDateTime end = T0.plusMinutes(5);
+        DeviceCommand cmd = command("msg-boundary", 42L, end);
+        MqttGateway transport = mock(MqttGateway.class);
+        when(transport.isReady()).thenReturn(true);
+        MqttDoorController sender = new MqttDoorController(transport, mqttProperties, objectMapper, clock);
+        assertEquals(DispatchResult.SENT, sender.dispatch(device, cmd));
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        String topic = MqttTopics.cmd(DEVICE_CODE);
+        verify(transport).publish(eq(topic), json.capture(), eq(1), eq(false));
+
+        clock.set(end.plusSeconds(secondsFromEnd));
+        gateway.publish(topic, json.getValue(), 1, false);
+
+        if (secondsFromEnd < 0) {
+            verify(commandService).ackFromDevice("msg-boundary", DeviceCommand.Status.ACKED, "OK", 1L);
+        } else {
+            verify(commandService).ackFromDevice("msg-boundary", DeviceCommand.Status.FAILED, "ERR_EXPIRED", 1L);
+        }
     }
 
     @Test
     @DisplayName("AC-16 重放同一条指令：第二次被去重表挡住，回 ERR_DUP")
     void replayIsRejected() {
+        snapshot(42L);
         DeviceCommand cmd = command("msg-dup", 42L, T0.plusSeconds(30));
 
         door.dispatch(device, cmd);
@@ -162,24 +215,35 @@ class MqttRoundTripTest {
     @Test
     @DisplayName("AC-27 跨预约指令：屏幕显示 A，收到 B 的开锁指令则拒绝执行")
     void boundToDisplayedReservation() {
-        // 先让屏幕显示预约 42
-        MqttEnvelope snapshot = new MqttEnvelope();
-        snapshot.setV(1);
-        snapshot.setType("DISPLAY");
-        snapshot.setDeviceCode(DEVICE_CODE);
-        snapshot.setReservationId(42L);
-        snapshot.setIssuedAt(T0.toString());
-        snapshot.setExpiresAt(T0.plusSeconds(30).toString());
-        snapshot.setPayload("code=1234;remain=45:00");
-        snapshot.setHmac(snapshot.sign(SECRET));
-        gateway.publish(MqttTopics.snapshot(DEVICE_CODE), toJson(snapshot), 1, true);
+        snapshot(42L);
+        door.dispatch(device, command("msg-cross", 99L, T0.plusSeconds(30)));
 
-        // 再下发预约 99 的开锁指令
-        DeviceCommand cmd = command("msg-cross", 99L, T0.plusSeconds(30));
-        door.dispatch(device, cmd);
+        verify(commandService).ackFromDevice("msg-cross", DeviceCommand.Status.FAILED, "ERR_BIND", 1L);
+    }
 
-        assertAckSettled("msg-cross", DeviceCommand.Status.FAILED);
-        verify(commandService, never()).ackFromDevice(eq("msg-cross"), eq(DeviceCommand.Status.ACKED), anyString(), any());
+    @Test
+    @DisplayName("普通开锁要求当前绑定，FREE 快照清除已有绑定")
+    void currentBindingIsRequired() {
+        door.dispatch(device, command("msg-unbound", 42L, T0.plusSeconds(30)));
+        verify(commandService).ackFromDevice("msg-unbound", DeviceCommand.Status.FAILED, "ERR_BIND", 1L);
+
+        snapshot(42L);
+        snapshot(null);
+        door.dispatch(device, command("msg-free", 42L, T0.plusSeconds(30)));
+        verify(commandService).ackFromDevice("msg-free", DeviceCommand.Status.FAILED, "ERR_BIND", 1L);
+    }
+
+    @Test
+    @DisplayName("无预约时只接受明确的管理员测试开锁")
+    void adminTestCanOpenWithoutReservation() throws IOException {
+        door.dispatch(device, command("msg-no-reservation", null, T0.plusSeconds(30)));
+        verify(commandService).ackFromDevice("msg-no-reservation", DeviceCommand.Status.FAILED, "ERR_BIND", 1L);
+
+        DeviceCommand admin = command("msg-admin", null, T0.plusSeconds(30));
+        admin.setPayload("reason=ADMIN_TEST;pulseMs=1000");
+        door.dispatch(device, admin);
+        verify(commandService).ackFromDevice("msg-admin", DeviceCommand.Status.ACKED, "OK", 1L);
+        assertTrue(Files.readString(screenDir.resolve("screen.txt")).contains("[LOCK] PULSE 1000ms"));
     }
 
     @Test
@@ -206,7 +270,7 @@ class MqttRoundTripTest {
                 // no-op
             }
         };
-        MqttDoorController offlineDoor = new MqttDoorController(disconnected, mqttProperties, objectMapper);
+        MqttDoorController offlineDoor = new MqttDoorController(disconnected, mqttProperties, objectMapper, clock);
 
         assertEquals(DispatchResult.FAILED, offlineDoor.dispatch(device, command("msg-off", 42L, T0.plusSeconds(30))));
         verify(commandService, never()).ackFromDevice(anyString(), any(), anyString(), any());

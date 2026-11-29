@@ -3,8 +3,10 @@ package com.wyc.demo03.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.wyc.demo03.entity.AttendanceRecord;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -13,9 +15,11 @@ public interface AttendanceRecordMapper extends BaseMapper<AttendanceRecord> {
     // 根据预约 ID 查找对应的签到记录（一个预约对应一条签到记录）
     @Select("SELECT * FROM t_attendance_record WHERE reservation_id = #{reservationId}")
     AttendanceRecord findByReservationId(Long reservationId);
-    // 统计今日签到人数（签到时间在当天 00:00:00 到 23:59:59 之间的记录数）
-    @Select("SELECT COUNT(*) FROM t_attendance_record WHERE attend_status = 1 AND DATE(check_in_time) = CURDATE()")
-    int countTodayCheckIn();
+    // 统计业务日内的成功签到记录，包含当天零点，排除下一天零点。
+    @Select("SELECT COUNT(*) FROM t_attendance_record WHERE attend_status = 1"
+            + " AND check_in_time >= #{startInclusive} AND check_in_time < #{endExclusive}")
+    int countCheckInsBetween(@Param("startInclusive") LocalDateTime startInclusive,
+                             @Param("endExclusive") LocalDateTime endExclusive);
     /**
      * 预约出勤分布（不是"签到率"一个数 —— 见下方口径说明）。
      *

@@ -158,6 +158,23 @@ class TimeTravelConvergenceTest {
     }
 
     @Test
+    @DisplayName("预约短于签到窗口时，结束时按爽约释放并扣分")
+    void noShowIsReleasedAtReservationEnd() {
+        LocalDateTime end = START.plusMinutes(3);
+        Reservation approved = insert(ReservationStatus.APPROVED.code(), START, end);
+
+        converge(end.minusSeconds(1));
+        assertEquals(ReservationStatus.APPROVED.code(), statusOf(approved.getId()));
+
+        clock.set(end);
+        assertEquals(0, reservationService.finishExpired(end));
+        assertEquals(ReservationStatus.APPROVED.code(), statusOf(approved.getId()));
+        converge(end);
+        assertEquals(ReservationStatus.TIMEOUT_RELEASED.code(), statusOf(approved.getId()));
+        assertEquals(1, creditLogs(CreditLog.Reason.NO_SHOW, approved.getId()));
+    }
+
+    @Test
     @DisplayName("按时签到并正常结束加 2 分")
     void onTimeFinishAwards() {
         LocalDateTime nine = START.toLocalDate().atTime(9, 0);

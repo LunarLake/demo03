@@ -12,8 +12,8 @@ public interface CreditAccountMapper extends BaseMapper<CreditAccount> {
     /**
      * 建号 + 加行锁，一条语句完成（{@code INSERT ... ON DUPLICATE KEY UPDATE}）。
      *
-     * <p>信用分调整必须**先锁账户、再算账本**：两个并发事务各自 SUM 时看不到对方未提交的流水，
-     * 后写者会用不完整的总和覆盖缓存分数（BUG-016），而错误分数还会参与预约准入判断。
+     * <p>信用账本的写入和奖励资格检查都要先锁账户。外层事务可能已经建立快照，
+     * 所以拿到锁后要用当前读检查流水并重算缓存分数。
      *
      * <p><b>为什么不用「先 INSERT 再 SELECT FOR UPDATE」</b>：INSERT 的重复键检查会先拿共享锁，
      * 随后的 SELECT FOR UPDATE 需要排他锁，两个并发事务会形成经典 S→X 升级死锁（实测必现）。

@@ -24,8 +24,8 @@ public interface DoorController {
     /**
      * 投递一条一次性指令。
      *
-     * <p>返回 {@link DispatchResult#SENT} 时，调用方**不得**把指令结算为 ACKED ——
-     * 真正的结算必须等设备回执。
+     * <p>{@link DispatchResult#SENT} 由设备回执异步结算。
+     * {@link DispatchResult#SIMULATED} 表示日志通道已记录指令。
      */
     DispatchResult dispatch(Device device, DeviceCommand command);
 }

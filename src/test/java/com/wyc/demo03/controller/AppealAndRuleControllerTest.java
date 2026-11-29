@@ -1,5 +1,6 @@
 package com.wyc.demo03.controller;
 
+import com.wyc.demo03.entity.Appeal;
 import com.wyc.demo03.entity.CreditAccount;
 import com.wyc.demo03.entity.RuleVersion;
 import com.wyc.demo03.service.AppealService;
@@ -60,7 +61,7 @@ class AppealAndRuleControllerTest {
         // 三个控制器挂在同一个 MockMvc 上：分别 standaloneSetup 会各建一个 ServletContext，
         // MockHttpSession 跨上下文使用时 Spring 会报 "Cannot reinitialize with different application context"
         mvc = MockMvcBuilders.standaloneSetup(
-                        new CreditController(creditService, ruleConfigService),
+                        new CreditController(creditService, ruleConfigService, clock),
                         new AppealController(appealService, clock),
                         new RuleConfigController(ruleConfigService))
                 .setViewResolvers(resolver)
@@ -115,9 +116,12 @@ class AppealAndRuleControllerTest {
         session.setAttribute("Id", 7L);
 
         mvc.perform(post("/appeal/submit").session(session)
-                        .param("type", "CREDIT").param("targetId", "12").param("reason", "签到记录有误"))
+                        .param("type", "CREDIT").param("targetId", "12")
+                        .param("reason", "签到记录有误").param("evidence", "会议纪要"))
                 .andExpect(redirectedUrl("/appeal"))
                 .andExpect(flash().attribute("infoType", "success"));
+        verify(appealService).submit(7L, Appeal.TargetType.CREDIT, 12L,
+                "签到记录有误", "会议纪要");
     }
 
     @Test
@@ -154,7 +158,10 @@ class AppealAndRuleControllerTest {
 
         mvc.perform(post("/appeal/decide").session(session)
                         .param("id", "1").param("status", "REVOKED").param("note", "改判"))
-                .andExpect(flash().attribute("infoType", "danger"));
+                .andExpect(redirectedUrl("/appeal/review"))
+                .andExpect(flash().attribute("info", "复核人不得是原审核人，请换人处理"))
+                .andExpect(flash().attribute("infoType", "danger"))
+                .andExpect(flash().attribute("failedAppealId", 1L));
     }
 
     // ==================== 规则配置 ====================
@@ -175,12 +182,13 @@ class AppealAndRuleControllerTest {
         RuleVersion version = new RuleVersion();
         version.setVersionNo(3);
         version.setEffectiveFrom(LocalDateTime.now());
-        when(ruleConfigService.publish(anyMap(), eq(9L), eq("调低阈值"))).thenReturn(version);
+        when(ruleConfigService.publish(anyMap(), eq(9L), eq("调低阈值"), eq(2))).thenReturn(version);
 
         MockHttpSession session = new MockHttpSession();
         session.setAttribute("Id", 9L);
 
         mvc.perform(post("/admin/rules/publish").session(session)
+                        .param("_baseVersion", "2")
                         .param("AUTO_APPROVE_CREDIT", "95")
                         .param("note", "调低阈值")
                         .param("_csrf", "token"))
@@ -188,19 +196,20 @@ class AppealAndRuleControllerTest {
                 .andExpect(flash().attribute("info", "已发布规则版本 v3"));
 
         verify(ruleConfigService).publish(
-                eq(Map.of("AUTO_APPROVE_CREDIT", "95")), eq(9L), eq("调低阈值"));
+                eq(Map.of("AUTO_APPROVE_CREDIT", "95")), eq(9L), eq("调低阈值"), eq(2));
     }
 
     @Test
     @DisplayName("发布失败（越界/倒置）把原因带回页面")
     void publishFailureShowsReason() throws Exception {
-        when(ruleConfigService.publish(anyMap(), any(), any()))
+        when(ruleConfigService.publish(anyMap(), any(), any(), eq(2)))
                 .thenThrow(new IllegalArgumentException("自动通过线 超出允许范围（0–100 分），当前值：999"));
 
         MockHttpSession session = new MockHttpSession();
         session.setAttribute("Id", 9L);
 
         mvc.perform(post("/admin/rules/publish").session(session)
+                        .param("_baseVersion", "2")
                         .param("AUTO_APPROVE_CREDIT", "999"))
                 .andExpect(flash().attribute("infoType", "danger"));
     }

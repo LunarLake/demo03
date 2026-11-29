@@ -69,6 +69,17 @@ public class RuleConfigServiceImpl implements RuleConfigService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public RuleVersion publish(Map<String, String> submitted, Long adminId, String note) {
+        return publish(submitted, adminId, note, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public RuleVersion publish(Map<String, String> submitted, Long adminId, String note, Integer baseVersion) {
+        Integer latest = ruleVersionMapper.maxVersionNo();
+        int latestNo = latest == null ? 0 : latest;
+        if (baseVersion != null && baseVersion != latestNo) {
+            throw new IllegalArgumentException("编辑期间已有新版本，请核对当前参数后重新发布");
+        }
         RuleParams current = currentParams();
         Map<String, Integer> merged = asMap(current);
 
@@ -88,8 +99,7 @@ public class RuleConfigServiceImpl implements RuleConfigService {
         }
 
         // 2) 新版本号
-        Integer max = ruleVersionMapper.maxVersionNo();
-        int nextNo = (max == null ? 0 : max) + 1;
+        int nextNo = latestNo + 1;
         RuleVersion version = new RuleVersion();
         version.setVersionNo(nextNo);
         // 截到秒：DATETIME 无小数位，MySQL 会把 .9 秒四舍五入到下一秒，
@@ -97,7 +107,11 @@ public class RuleConfigServiceImpl implements RuleConfigService {
         version.setEffectiveFrom(LocalDateTime.now(clock).withNano(0));
         version.setCreatedBy(adminId);
         version.setNote(note == null || note.isBlank() ? "参数调整" : note.trim());
-        ruleVersionMapper.insert(version);
+        try {
+            ruleVersionMapper.insert(version);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            throw new IllegalArgumentException("已有其他管理员发布新版本，请核对当前参数后重新发布", e);
+        }
 
         // 3) 写入完整参数快照（不是增量）—— 这样后续版本解析不必回溯历史
         for (Map.Entry<String, Integer> entry : merged.entrySet()) {

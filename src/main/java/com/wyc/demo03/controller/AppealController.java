@@ -60,7 +60,7 @@ public class AppealController {
             ra.addFlashAttribute("info", "申诉已提交，我们将在 3 个工作日内给出书面结论");
             ra.addFlashAttribute("infoType", "success");
         } catch (IllegalArgumentException | IllegalStateException ex) {
-            return fail(ra, ex.getMessage());
+            showFailure(ra, ex.getMessage());
         }
         return "redirect:/appeal";
     }
@@ -85,14 +85,14 @@ public class AppealController {
             ra.addFlashAttribute("info", "复核结论已记录");
             ra.addFlashAttribute("infoType", "success");
         } catch (IllegalArgumentException | IllegalStateException ex) {
-            return fail(ra, ex.getMessage());
+            showFailure(ra, ex.getMessage());
+            ra.addFlashAttribute("failedAppealId", id);
         }
         return "redirect:/appeal/review";
     }
 
-    private String fail(RedirectAttributes ra, String message) {
+    private void showFailure(RedirectAttributes ra, String message) {
         ra.addFlashAttribute("info", message);
         ra.addFlashAttribute("infoType", "danger");
-        return "redirect:/appeal";
     }
 }

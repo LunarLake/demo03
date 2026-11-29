@@ -11,6 +11,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -57,18 +58,20 @@ class CreditServiceImplTest {
     @Test
     @DisplayName("30 日内同类再犯：扣分加倍，并留一条 REPEAT_DOUBLE 注记")
     void doublesWithinThirtyDays() {
-        when(logMapper.countSince(USER, CreditLog.Reason.NO_SHOW.name(), T0.minusDays(30))).thenReturn(1);
+        when(logMapper.findRecentDeductionForUpdate(USER, CreditLog.Reason.NO_SHOW.name(), T0.minusDays(30)))
+                .thenReturn(1L);
         when(logMapper.insert(any(CreditLog.class))).thenReturn(1);
-        when(logMapper.sumDelta(USER)).thenReturn(-20);
-        CreditAccount account = new CreditAccount();
-        account.setUserId(USER);
-        account.setScore(100);
-        when(accountMapper.selectById(USER)).thenReturn(account);
+        when(logMapper.sumDeltaForUpdate(USER)).thenReturn(-20);
 
         assertTrue(service.adjust(USER, CreditLog.Reason.NO_SHOW, null, 42L, null, "SYSTEM", null));
 
         ArgumentCaptor<CreditLog> captor = ArgumentCaptor.forClass(CreditLog.class);
-        verify(logMapper, times(2)).insert(captor.capture());
+        InOrder order = inOrder(accountMapper, logMapper);
+        order.verify(accountMapper).ensureAndLock(USER);
+        order.verify(logMapper).findRecentDeductionForUpdate(USER, CreditLog.Reason.NO_SHOW.name(), T0.minusDays(30));
+        order.verify(logMapper, times(2)).insert(captor.capture());
+        order.verify(logMapper).sumDeltaForUpdate(USER);
+        order.verify(accountMapper).updateById(any(CreditAccount.class));
         List<CreditLog> inserts = captor.getAllValues();
 
         assertEquals(-20, inserts.get(0).getDelta(), "爽约原 −10，再犯应加倍到 −20");
@@ -79,13 +82,10 @@ class CreditServiceImplTest {
     @Test
     @DisplayName("首次发生不加倍")
     void doesNotDoubleFirstTime() {
-        when(logMapper.countSince(USER, CreditLog.Reason.NO_SHOW.name(), T0.minusDays(30))).thenReturn(0);
+        when(logMapper.findRecentDeductionForUpdate(USER, CreditLog.Reason.NO_SHOW.name(), T0.minusDays(30)))
+                .thenReturn(null);
         when(logMapper.insert(any(CreditLog.class))).thenReturn(1);
-        when(logMapper.sumDelta(USER)).thenReturn(-10);
-        CreditAccount account = new CreditAccount();
-        account.setUserId(USER);
-        account.setScore(100);
-        when(accountMapper.selectById(USER)).thenReturn(account);
+        when(logMapper.sumDeltaForUpdate(USER)).thenReturn(-10);
 
         service.adjust(USER, CreditLog.Reason.NO_SHOW, null, 42L, null, "SYSTEM", null);
 
@@ -97,24 +97,18 @@ class CreditServiceImplTest {
     @Test
     @DisplayName("同一预约同一原因被唯一键挡住 → 返回 false，且不重算分数")
     void duplicateIsSwallowed() {
-        when(logMapper.countSince(USER, CreditLog.Reason.NO_SHOW.name(), T0.minusDays(30))).thenReturn(0);
         when(logMapper.insert(any(CreditLog.class)))
                 .thenThrow(new DuplicateKeyException("uk_res_reason"));
 
         assertFalse(service.adjust(USER, CreditLog.Reason.NO_SHOW, null, 42L, null, "SYSTEM", null));
-        verify(logMapper, never()).sumDelta(anyLong());
+        verify(logMapper, never()).sumDeltaForUpdate(anyLong());
     }
 
     @Test
     @DisplayName("分数下限夹到 0，不出现负分")
     void clampsAtZero() {
-        when(logMapper.countSince(anyLong(), anyString(), any())).thenReturn(0);
         when(logMapper.insert(any(CreditLog.class))).thenReturn(1);
-        when(logMapper.sumDelta(USER)).thenReturn(-150);
-        CreditAccount account = new CreditAccount();
-        account.setUserId(USER);
-        account.setScore(100);
-        when(accountMapper.selectById(USER)).thenReturn(account);
+        when(logMapper.sumDeltaForUpdate(USER)).thenReturn(-150);
 
         service.adjust(USER, CreditLog.Reason.VIOLATION, null, 42L, null, "ADMIN", null);
 
@@ -127,59 +121,50 @@ class CreditServiceImplTest {
     @DisplayName("正向加分不参与加倍判定")
     void positiveNeverDoubles() {
         when(logMapper.insert(any(CreditLog.class))).thenReturn(1);
-        when(logMapper.sumDelta(USER)).thenReturn(2);
-        CreditAccount account = new CreditAccount();
-        account.setUserId(USER);
-        account.setScore(100);
-        when(accountMapper.selectById(USER)).thenReturn(account);
+        when(logMapper.sumDeltaForUpdate(USER)).thenReturn(2);
 
         service.adjust(USER, CreditLog.Reason.ON_TIME_CHECKIN, null, 42L, null, "SYSTEM", null);
 
-        verify(logMapper, never()).countSince(anyLong(), eq("ON_TIME_CHECKIN"), any());
+        verify(logMapper, never()).findRecentDeductionForUpdate(anyLong(), anyString(), any());
         ArgumentCaptor<CreditLog> captor = ArgumentCaptor.forClass(CreditLog.class);
         verify(logMapper, times(1)).insert(captor.capture());
         assertEquals(2, captor.getValue().getDelta());
     }
 
     @Test
-    @DisplayName("30 日内已加过分 → 不再重复加")
-    void cleanRecordSkipsWhenAlreadyAwarded() {
+    @DisplayName("锁定账户后发现奖励阻断记录，跳过写入")
+    void cleanRecordSkipsWhenBlocked() {
         when(reservationMapper.findUsersFinishedSince(T0.minusDays(30))).thenReturn(List.of(USER));
-        when(logMapper.countSince(USER, CreditLog.Reason.CLEAN_30D.name(), T0.minusDays(30))).thenReturn(1);
+        when(logMapper.findCleanAwardBlockerForUpdate(USER, T0.minusDays(30))).thenReturn(1L);
 
         assertEquals(0, service.awardCleanRecord(T0));
+        InOrder order = inOrder(accountMapper, logMapper);
+        order.verify(accountMapper).ensureAndLock(USER);
+        order.verify(logMapper).findCleanAwardBlockerForUpdate(USER, T0.minusDays(30));
         verify(logMapper, never()).insert(any(CreditLog.class));
     }
 
     @Test
-    @DisplayName("30 日内有扣分 → 不算「无爽约」")
-    void cleanRecordSkipsWhenNegativeExists() {
-        when(reservationMapper.findUsersFinishedSince(T0.minusDays(30))).thenReturn(List.of(USER));
-        when(logMapper.countSince(USER, CreditLog.Reason.CLEAN_30D.name(), T0.minusDays(30))).thenReturn(0);
-        when(logMapper.countNegativeSince(USER, T0.minusDays(30))).thenReturn(2);
-
-        assertEquals(0, service.awardCleanRecord(T0));
-        verify(logMapper, never()).insert(any(CreditLog.class));
-    }
-
-    @Test
-    @DisplayName("满足条件时加 5 分")
+    @DisplayName("持有账户锁时检查资格、发放 5 分并重算余额")
     void cleanRecordAwards() {
-        when(reservationMapper.findUsersFinishedSince(T0.minusDays(30))).thenReturn(List.of(USER));
-        when(logMapper.countSince(USER, CreditLog.Reason.CLEAN_30D.name(), T0.minusDays(30))).thenReturn(0);
-        when(logMapper.countNegativeSince(USER, T0.minusDays(30))).thenReturn(0);
+        LocalDateTime awardTime = T0.plusSeconds(1);
+        when(reservationMapper.findUsersFinishedSince(awardTime.minusDays(30))).thenReturn(List.of(USER));
+        when(logMapper.findCleanAwardBlockerForUpdate(USER, awardTime.minusDays(30))).thenReturn(null);
         when(logMapper.insert(any(CreditLog.class))).thenReturn(1);
-        when(logMapper.sumDelta(USER)).thenReturn(5);
-        CreditAccount account = new CreditAccount();
-        account.setUserId(USER);
-        account.setScore(100);
-        when(accountMapper.selectById(USER)).thenReturn(account);
+        when(logMapper.sumDeltaForUpdate(USER)).thenReturn(5);
 
-        assertEquals(1, service.awardCleanRecord(T0));
+        assertEquals(1, service.awardCleanRecord(awardTime));
 
         ArgumentCaptor<CreditLog> captor = ArgumentCaptor.forClass(CreditLog.class);
-        verify(logMapper).insert(captor.capture());
+        InOrder order = inOrder(accountMapper, logMapper);
+        order.verify(accountMapper).ensureAndLock(USER);
+        order.verify(logMapper).findCleanAwardBlockerForUpdate(USER, awardTime.minusDays(30));
+        order.verify(logMapper).insert(captor.capture());
+        order.verify(logMapper).sumDeltaForUpdate(USER);
+        order.verify(accountMapper).updateById(any(CreditAccount.class));
+        verify(accountMapper).ensureAndLock(USER);
         assertEquals(CreditLog.Reason.CLEAN_30D.name(), captor.getValue().getReasonCode());
         assertEquals(5, captor.getValue().getDelta());
+        assertEquals(awardTime, captor.getValue().getCreatedAt());
     }
 }

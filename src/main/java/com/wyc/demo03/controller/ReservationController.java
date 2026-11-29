@@ -24,7 +24,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.Map;
 
 /**
@@ -43,19 +45,22 @@ public class ReservationController {
     private final RoomBoardService roomBoardService;
     private final RuleConfigService ruleConfigService;
     private final SlotProperties slotProperties;
+    private final Clock clock;
 
     public ReservationController(ReservationService reservationService,
                                  MeetingRoomService meetingRoomService,
                                  AccessService accessService,
                                  RoomBoardService roomBoardService,
                                  RuleConfigService ruleConfigService,
-                                 SlotProperties slotProperties) {
+                                 SlotProperties slotProperties,
+                                 Clock clock) {
         this.reservationService = reservationService;
         this.meetingRoomService = meetingRoomService;
         this.accessService = accessService;
         this.roomBoardService = roomBoardService;
         this.ruleConfigService = ruleConfigService;
         this.slotProperties = slotProperties;
+        this.clock = clock;
     }
 
     /**
@@ -83,7 +88,7 @@ public class ReservationController {
                         Model model, HttpSession session) {
         LocalDate day = parseDate(date);
         model.addAttribute("date", day.toString());
-        model.addAttribute("today", LocalDate.now().toEpochDay() == day.toEpochDay());
+        model.addAttribute("today", LocalDate.now(clock).equals(day));
         model.addAttribute("prevDate", day.minusDays(1).toString());
         model.addAttribute("nextDate", day.plusDays(1).toString());
         // 从会议室卡片进入时带上目标房间，前端据此滚动定位并高亮该行
@@ -137,14 +142,14 @@ public class ReservationController {
     }
 
     private LocalDate parseDate(String date) {
-        if (date == null || date.isBlank()) {
-            return LocalDate.now();
+        if (date != null && !date.isBlank()) {
+            try {
+                return LocalDate.parse(date);
+            } catch (java.time.format.DateTimeParseException ignored) {
+                // 错误日期回到当前业务日。
+            }
         }
-        try {
-            return LocalDate.parse(date);
-        } catch (RuntimeException e) {
-            return LocalDate.now();
-        }
+        return LocalDate.now(clock);
     }
 
     // ====================================================================
@@ -174,7 +179,7 @@ public class ReservationController {
         if (result.approvedImmediately()) {
             // 签到码是「到场凭证」，任何网页都不展示，只在门禁屏幕（或 log 模式的服务端日志）出现
             ra.addFlashAttribute("info",
-                    "预约已生效。签到码已下发至门禁屏幕，请在开始后 "
+                    "预约已生效。签到码将在预约开始后显示在门禁屏幕上，请在开始后 "
                             + slotProperties.getCheckinWindowMinutes() + " 分钟内在现场查看并签到。");
         } else {
             ra.addFlashAttribute("info", "申请已提交（" + result.message() + "），等待管理员审核");
@@ -195,6 +200,8 @@ public class ReservationController {
                 new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, size),
                 userId, status));
         model.addAttribute("status", status);
+        model.addAttribute("viewNow", LocalDateTime.now(clock));
+        model.addAttribute("checkinPolicy", slotProperties);
         exposeCheckinPolicy(model);
         return "my-reservations";
     }
@@ -206,6 +213,7 @@ public class ReservationController {
     public String approveList(Model model) {
         int dueHours = ruleConfigService.currentParams().manualReviewDueHours();
         model.addAttribute("approvals", reservationService.findApprovals());
+        model.addAttribute("recentUsedReservations", reservationService.findRecentUsedReservations());
         model.addAttribute("overdue", reservationService.countPendingOverdue(dueHours));
         model.addAttribute("dueHours", dueHours);
         exposeCheckinPolicy(model);
@@ -288,9 +296,9 @@ public class ReservationController {
 
         // 签到事务已经提交，现在才允许下发开锁指令（BUG-004）。
         // 开门失败/异常一律不影响签到结果，只是提示不同。
-        String doorOutcome = null;
+        String doorMessage = null;
         if ("success".equals(result)) {
-            doorOutcome = openDoorAfterCheckIn(reservationId, userId, request.getRemoteAddr());
+            doorMessage = openDoorAfterCheckIn(reservationId, userId, request.getRemoteAddr());
         }
 
         model.addAttribute("reservationId", reservationId);
@@ -302,17 +310,13 @@ public class ReservationController {
         exposeCheckinPolicy(model);
         model.addAttribute("infoType", result.startsWith("success") ? "success" : "danger");
         model.addAttribute("info", switch (result) {
-            case "success" -> switch (doorOutcome == null ? "FAILED" : doorOutcome) {
-                case "ACKED" -> "签到成功！门禁已开锁，请推门进入。";
-                case "SENT" -> "签到成功！开门指令已下发，请稍候门禁确认。";
-                default -> "签到成功！但门禁未能开锁，请联系管理员或使用机械备用钥匙。";
-            };
+            case "success" -> "签到成功！" + doorMessage;
             case "success_door_pending" -> "签到成功！开门指令已下发，请稍候门禁确认。";
             case "success_door_failed" -> "签到成功！但门禁未能开锁，请联系管理员或使用备用钥匙。";
             case "wrong_code" -> "签到码错误！";
             case "too_many_attempts" -> "签到码错误次数过多，本次签到已锁定，请联系管理员！";
             case "too_early" -> "尚未到签到时间（签到从预约开始时刻起开放）。";
-            case "expired" -> "签到已截止（须在开始后 5 分钟内完成），本次预约已按爽约处理。";
+            case "expired" -> "签到已截止，未签到的预约将按爽约处理。";
             case "already_checked_in" -> "已签到，无需重复签到。";
             default -> "签到失败！";
         });
@@ -320,17 +324,14 @@ public class ReservationController {
     }
 
     /**
-     * 首次开门：只返回投递结果码，绝不抛异常影响签到结论。
+     * 首次开门：把投递和回执结果一起告知用户，签到结果已提交。
      */
     private String openDoorAfterCheckIn(Long reservationId, Long userId, String ip) {
         try {
             AccessService.UnlockResult result = accessService.openAfterCheckIn(reservationId, userId, ip);
-            if (!result.granted()) {
-                return "FAILED";
-            }
-            return result.commandStatus();
+            return result.message();
         } catch (RuntimeException e) {
-            return "FAILED";
+            return "门禁暂时无法确认开门结果，请联系管理员。";
         }
     }
 
@@ -345,7 +346,12 @@ public class ReservationController {
                            RedirectAttributes ra) {
         Long userId = (Long) session.getAttribute("Id");
         AccessService.UnlockResult result = accessService.reopen(id, userId, request.getRemoteAddr());
-        ra.addFlashAttribute("infoType", result.granted() ? "success" : "danger");
+        String infoType = !result.granted() ? "danger" : switch (result.commandStatus()) {
+            case "ACKED", "SIMULATED" -> "success";
+            case "SENT" -> "info";
+            default -> "warning";
+        };
+        ra.addFlashAttribute("infoType", infoType);
         ra.addFlashAttribute("info", result.message());
         return "redirect:/my-reservations";
     }
@@ -378,6 +384,7 @@ public class ReservationController {
         }
         model.addAttribute("detail", detail);
         model.addAttribute("accessLogs", accessService.recentLogs(id));
+        model.addAttribute("deviceCommands", accessService.recentCommands(id));
         exposeCheckinPolicy(model);
         return "reservation-detail";
     }

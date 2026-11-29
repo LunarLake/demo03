@@ -136,6 +136,8 @@
                   type="text"
                   class="form-control"
                   name="roomName"
+                  pattern=".*\S.*"
+                  title="请输入至少一个非空白字符"
                   required
                 />
               </div>
@@ -145,6 +147,7 @@
                   type="number"
                   class="form-control"
                   name="capacity"
+                  min="1"
                   required
                 />
               </div>
@@ -154,7 +157,7 @@
               </div>
               <div class="mb-3">
                 <label class="form-label">状态</label>
-                <select class="form-select" name="roomStatus">
+                <select class="form-select" name="roomStatus" required>
                   <option value="0">正常</option>
                   <option value="1">维护中</option>
                 </select>
@@ -195,6 +198,8 @@
                   type="text"
                   class="form-control"
                   name="roomName"
+                  pattern=".*\S.*"
+                  title="请输入至少一个非空白字符"
                   id="editRoomName"
                   required
                 />
@@ -205,6 +210,7 @@
                   type="number"
                   class="form-control"
                   name="capacity"
+                  min="1"
                   id="editCapacity"
                   required
                 />
@@ -220,7 +226,7 @@
               </div>
               <div class="mb-3">
                 <label class="form-label">状态</label>
-                <select class="form-select" name="roomStatus" id="editStatus">
+                <select class="form-select" name="roomStatus" id="editStatus" required>
                   <option value="0">正常</option>
                   <option value="1">维护中</option>
                 </select>
@@ -300,6 +306,8 @@
           document.getElementById("applyRoomName").textContent =
             button.getAttribute("data-room-name");
         });
+    </script>
+    <script th:if="${session.role == 'ADMIN'}">
       document
         .getElementById("editRoomModal")
         .addEventListener("show.bs.modal", function (event) {

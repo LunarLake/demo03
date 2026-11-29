@@ -19,7 +19,7 @@
                   style="font-size: 2rem"
                 ></i>
                 <p class="text-muted mt-2 mb-1">可用会议室</p>
-                <h2 class="h4 mb-0" th:text="${#lists.size(rooms) ?: 0}">0</h2>
+                <h2 class="h4 mb-0" th:text="${availableRoomCount}">0</h2>
               </div>
             </div>
           </div>

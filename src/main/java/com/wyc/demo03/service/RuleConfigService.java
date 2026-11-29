@@ -69,4 +69,7 @@ public interface RuleConfigService {
      * @throws IllegalArgumentException 未知参数、非整数、越界或阈值倒置
      */
     RuleVersion publish(Map<String, String> submitted, Long adminId, String note);
+
+    /** 发布管理员编辑页提交的完整参数，基准版本为 0 表示此前没有生效版本。 */
+    RuleVersion publish(Map<String, String> submitted, Long adminId, String note, Integer baseVersion);
 }

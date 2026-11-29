@@ -7,15 +7,18 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 
 @Component
 public class LogInterceptor implements HandlerInterceptor {
 
     private final LogService logService;
+    private final Clock clock;
 
-    public LogInterceptor(LogService logService) {
+    public LogInterceptor(LogService logService, Clock clock) {
         this.logService = logService;
+        this.clock = clock;
     }
 
     @Override
@@ -29,7 +32,7 @@ public class LogInterceptor implements HandlerInterceptor {
         sysLog.setUsername(username);
         sysLog.setIp(request.getRemoteAddr());
         sysLog.setUrl(request.getRequestURI());
-        sysLog.setTimestamp(LocalDateTime.now());
+        sysLog.setTimestamp(LocalDateTime.now(clock).withNano(0));
 
         logService.saveAsync(sysLog);
 

@@ -1,6 +1,7 @@
 package com.wyc.demo03.service.impl;
 
 import com.wyc.demo03.config.DoorProperties;
+import com.wyc.demo03.device.DeviceNotifier;
 import com.wyc.demo03.device.DispatchResult;
 import com.wyc.demo03.device.DoorController;
 import com.wyc.demo03.domain.ReservationStatus;
@@ -13,6 +14,7 @@ import com.wyc.demo03.mapper.DeviceMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
 import com.wyc.demo03.service.AccessService;
 import com.wyc.demo03.service.DeviceCommandService;
+import com.wyc.demo03.service.DeviceCommandService.CommandOutcome;
 import com.wyc.demo03.support.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -53,6 +56,7 @@ class AccessServiceImplTest {
     @Mock private AccessLogMapper accessLogMapper;
     @Mock private DeviceCommandService deviceCommandService;
     @Mock private DoorController doorController;
+    @Mock private DeviceNotifier deviceNotifier;
     /** 单元测试没有真库，用 mock 的事务管理器让 TransactionTemplate 直接执行回调。 */
     @Mock private org.springframework.transaction.PlatformTransactionManager txManager;
 
@@ -63,7 +67,7 @@ class AccessServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new AccessServiceImpl(reservationMapper, deviceMapper, accessLogMapper,
-                deviceCommandService, doorController, doorProperties, clock,
+                deviceCommandService, doorController, deviceNotifier, doorProperties, clock,
                 new org.springframework.transaction.support.TransactionTemplate(txManager));
         // 默认允许投递；个别用例需要模拟"指令已投递/已过期"时再覆盖
         org.mockito.Mockito.lenient().when(deviceCommandService.markSent(any())).thenReturn(true);
@@ -89,6 +93,14 @@ class AccessServiceImplTest {
         return d;
     }
 
+    private DeviceCommand command(String msgId) {
+        DeviceCommand command = new DeviceCommand();
+        command.setMsgId(msgId);
+        command.setReservationId(RES_ID);
+        command.setExpiresAt(NOW.plusSeconds(30));
+        return command;
+    }
+
     private AccessLog capturedLog() {
         ArgumentCaptor<AccessLog> captor = ArgumentCaptor.forClass(AccessLog.class);
         verify(accessLogMapper).insert(captor.capture());
@@ -108,7 +120,7 @@ class AccessServiceImplTest {
         assertFalse(result.granted());
         assertEquals("NOT_OWNER", result.denyReason());
         assertEquals(0, capturedLog().getGranted());
-        verify(deviceCommandService, never()).issue(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(deviceCommandService, never()).issue(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
     }
 
     @Test
@@ -165,7 +177,7 @@ class AccessServiceImplTest {
         when(doorController.reachable(any())).thenReturn(false);
 
         assertEquals("DEVICE_OFFLINE", service.reopen(RES_ID, USER, "127.0.0.1").denyReason());
-        verify(deviceCommandService, never()).issue(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(deviceCommandService, never()).issue(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
     }
 
     // ==================== 放行分支 ====================
@@ -177,19 +189,21 @@ class AccessServiceImplTest {
                 .thenReturn(reservation(ReservationStatus.CHECKED_IN.code(), NOW.minusMinutes(5), NOW.plusHours(1)));
         when(deviceMapper.findByRoomId(1L)).thenReturn(device());
         when(doorController.reachable(any())).thenReturn(true);
-        DeviceCommand command = new DeviceCommand();
-        command.setMsgId("msg-1");
+        DeviceCommand command = command("msg-1");
         command.setId(11L);
-        when(deviceCommandService.issue(eq(3L), eq(RES_ID), eq(DeviceCommand.Type.UNLOCK), any(), eq(30)))
+        when(deviceCommandService.issue(eq(3L), eq(RES_ID), eq(DeviceCommand.Type.UNLOCK), any(), eq(30),
+                eq(NOW.plusHours(1))))
                 .thenReturn(command);
         when(doorController.dispatch(any(), any())).thenReturn(DispatchResult.ACKED);
+        when(deviceCommandService.settleDispatch("msg-1", DispatchResult.ACKED))
+                .thenReturn(new CommandOutcome("ACKED", "OK"));
 
         AccessService.UnlockResult result = service.reopen(RES_ID, USER, "127.0.0.1");
 
         assertTrue(result.granted());
         assertTrue(result.acknowledged());
         assertEquals("msg-1", result.msgId());
-        verify(deviceCommandService).ack("msg-1", DeviceCommand.Status.ACKED, "OK");
+        verify(deviceCommandService).settleDispatch("msg-1", DispatchResult.ACKED);
 
         AccessLog log = capturedLog();
         assertEquals(1, log.getGranted());
@@ -204,11 +218,12 @@ class AccessServiceImplTest {
                 .thenReturn(reservation(ReservationStatus.CHECKED_IN.code(), NOW.minusMinutes(5), NOW.plusHours(1)));
         when(deviceMapper.findByRoomId(1L)).thenReturn(device());
         when(doorController.reachable(any())).thenReturn(true);
-        DeviceCommand command = new DeviceCommand();
-        command.setMsgId("msg-2");
-        when(deviceCommandService.issue(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt()))
+        DeviceCommand command = command("msg-2");
+        when(deviceCommandService.issue(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any()))
                 .thenReturn(command);
         when(doorController.dispatch(any(), any())).thenReturn(DispatchResult.SENT);
+        when(deviceCommandService.settleDispatch("msg-2", DispatchResult.SENT))
+                .thenReturn(new CommandOutcome("SENT", null));
 
         AccessService.UnlockResult result = service.reopen(RES_ID, USER, "127.0.0.1");
 
@@ -216,6 +231,28 @@ class AccessServiceImplTest {
         assertFalse(result.acknowledged());
         assertEquals("SENT", result.commandStatus());
         verify(deviceCommandService, never()).ack(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("即时拒绝回执立即反馈给用户，保留服务端授权记录")
+    void immediateDeviceRejection() {
+        when(reservationMapper.selectById(RES_ID))
+                .thenReturn(reservation(ReservationStatus.CHECKED_IN.code(), NOW.minusMinutes(5), NOW.plusHours(1)));
+        when(deviceMapper.findByRoomId(1L)).thenReturn(device());
+        when(doorController.reachable(any())).thenReturn(true);
+        DeviceCommand command = command("msg-rejected");
+        when(deviceCommandService.issue(any(), any(), any(), any(), eq(30), any())).thenReturn(command);
+        when(doorController.dispatch(any(), any())).thenReturn(DispatchResult.SENT);
+        when(deviceCommandService.settleDispatch(command.getMsgId(), DispatchResult.SENT))
+                .thenReturn(new CommandOutcome("FAILED", "ERR_BUSY"));
+
+        AccessService.UnlockResult result = service.reopen(RES_ID, USER, "127.0.0.1");
+
+        assertTrue(result.granted());
+        assertFalse(result.acknowledged());
+        assertEquals("FAILED", result.commandStatus());
+        assertTrue(result.message().contains("ERR_BUSY"));
+        assertEquals(1, capturedLog().getGranted());
     }
 
     @Test
@@ -229,7 +266,7 @@ class AccessServiceImplTest {
         assertFalse(result.granted());
         assertEquals("STATUS_INVALID", result.denyReason());
         verify(deviceCommandService, never()).issue(any(), any(), any(), any(),
-                org.mockito.ArgumentMatchers.anyInt());
+                org.mockito.ArgumentMatchers.anyInt(), any());
     }
 
     @Test
@@ -239,10 +276,9 @@ class AccessServiceImplTest {
         when(reservationMapper.selectById(RES_ID)).thenReturn(r);
         when(deviceMapper.findByRoomId(1L)).thenReturn(device());
         when(doorController.reachable(any())).thenReturn(true);
-        DeviceCommand command = new DeviceCommand();
-        command.setMsgId("msg-9");
+        DeviceCommand command = command("msg-9");
         when(deviceCommandService.issue(any(), any(), any(), any(),
-                org.mockito.ArgumentMatchers.anyInt())).thenReturn(command);
+                org.mockito.ArgumentMatchers.anyInt(), any())).thenReturn(command);
         when(doorController.dispatch(any(), any())).thenThrow(new IllegalStateException("broker down"));
 
         assertThrows(IllegalStateException.class,
@@ -250,8 +286,31 @@ class AccessServiceImplTest {
 
         // 授权与投递不在同一个事务里：发布失败不会把"已放行"的记录一起回滚
         verify(deviceCommandService).issue(any(), any(), any(), any(),
-                org.mockito.ArgumentMatchers.anyInt());
+                org.mockito.ArgumentMatchers.anyInt(), any());
         verify(accessLogMapper).insert(any(AccessLog.class));
+    }
+
+    @Test
+    @DisplayName("同步快照时到达预约结束时刻，不下发已过期指令")
+    void expiresWhileRefreshingSnapshot() {
+        LocalDateTime end = NOW.plusSeconds(5);
+        Reservation r = reservation(ReservationStatus.CHECKED_IN.code(), NOW.minusMinutes(1), end);
+        when(reservationMapper.selectById(RES_ID)).thenReturn(r);
+        when(deviceMapper.findByRoomId(1L)).thenReturn(device());
+        when(doorController.reachable(any())).thenReturn(true);
+        DeviceCommand command = command("msg-expired");
+        command.setExpiresAt(end);
+        when(deviceCommandService.issue(any(), any(), any(), any(), eq(30), eq(end))).thenReturn(command);
+        doAnswer(invocation -> {
+            clock.set(end);
+            return null;
+        }).when(deviceNotifier).refresh(1L);
+
+        when(deviceCommandService.commandOutcome(command.getMsgId()))
+                .thenReturn(new CommandOutcome("EXPIRED", null));
+        assertEquals("EXPIRED", service.reopen(RES_ID, USER, "127.0.0.1").commandStatus());
+        verify(deviceCommandService).ack(command.getMsgId(), DeviceCommand.Status.FAILED, "AUTHORIZATION_ENDED");
+        verify(doorController, never()).dispatch(any(), any());
     }
 
     @Test
@@ -273,17 +332,18 @@ class AccessServiceImplTest {
         when(reservationMapper.selectById(RES_ID)).thenReturn(r);
         when(deviceMapper.findByRoomId(1L)).thenReturn(device());
         when(doorController.reachable(any())).thenReturn(true);
-        DeviceCommand command = new DeviceCommand();
-        command.setMsgId("msg-3");
+        DeviceCommand command = command("msg-3");
         when(deviceCommandService.issue(any(), any(), any(), org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyInt())).thenReturn(command);
+                org.mockito.ArgumentMatchers.anyInt(), any())).thenReturn(command);
         when(doorController.dispatch(any(), any())).thenReturn(DispatchResult.ACKED);
+        when(deviceCommandService.settleDispatch("msg-3", DispatchResult.ACKED))
+                .thenReturn(new CommandOutcome("ACKED", "OK"));
 
         assertTrue(service.openAfterCheckIn(RES_ID, USER, "127.0.0.1").granted());
 
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(deviceCommandService).issue(any(), any(), any(), payload.capture(),
-                org.mockito.ArgumentMatchers.anyInt());
+                org.mockito.ArgumentMatchers.anyInt(), any());
         assertTrue(payload.getValue().contains("reservation=42"));
         assertTrue(payload.getValue().contains("start="));
     }

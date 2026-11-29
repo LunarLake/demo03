@@ -81,6 +81,14 @@ class AppealServiceImplTest {
     }
 
     @Test
+    void rejectsOverlongEvidenceBeforeInsert() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.submit(APPLICANT, Appeal.TargetType.CREDIT, 5L, "扣分有误", "凭".repeat(501)));
+        assertEquals("申诉凭证不能超过 500 字", ex.getMessage());
+        verify(appealMapper, never()).insert(any(Appeal.class));
+    }
+
+    @Test
     @DisplayName("不能替别人申诉")
     void rejectsForeignReservation() {
         when(reservationMapper.selectById(42L)).thenReturn(reservation(99L, 2));
@@ -196,6 +204,14 @@ class AppealServiceImplTest {
         a.setStatus(Appeal.Status.SUBMITTED.name());
         a.setReason("有异议");
         return a;
+    }
+
+    @Test
+    void rejectsOverlongReviewNoteBeforeUpdate() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.decide(100L, REVIEWER, Appeal.Status.REVOKED, "评".repeat(501)));
+        assertEquals("复核说明不能超过 500 字", ex.getMessage());
+        verify(appealMapper, never()).decideIfSubmitted(anyLong(), anyString(), anyLong(), anyString(), any());
     }
 
     @Test

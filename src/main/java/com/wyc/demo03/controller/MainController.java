@@ -2,8 +2,10 @@ package com.wyc.demo03.controller;
 
 import cn.hutool.captcha.CaptchaUtil;
 import cn.hutool.captcha.LineCaptcha;
-import com.wyc.demo03.entity.User;
+import cn.hutool.core.lang.Validator;
+import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Reservation;
+import com.wyc.demo03.entity.User;
 import com.wyc.demo03.service.AttendanceRecordService;
 import com.wyc.demo03.service.LoginAttemptService;
 import com.wyc.demo03.service.MeetingRoomService;
@@ -12,13 +14,13 @@ import com.wyc.demo03.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
-import jakarta.validation.Valid;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
-import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import java.io.IOException;
 
@@ -30,7 +32,7 @@ import java.io.IOException;
  *   GET  /register           → 返回 "register" → templates/register.html
  *   GET  /verityImg          → 输出图片流，不返回视图
  *   POST /loginAction        → 登录成功重定向 /，失败返回 login 视图
- *   POST /registerAction     → 注册成功跳转 login 视图，失败返回 register 视图
+ *   POST /registerAction     → 注册成功重定向 /login，失败返回 register 视图
  *   GET  /logout             → 使 session 失效，重定向 /login
  */
 @Controller
@@ -72,9 +74,8 @@ public class MainController {
         // 从 session 获取当前登录用户 ID（在 loginAction 中写入）
         Long userId = (Long) session.getAttribute("Id");
 
-        model.addAttribute("rooms", meetingRoomService.list());
-
-        // 今日签到人数：AttendanceRecordMapper 执行 COUNT + DATE 过滤
+        model.addAttribute("availableRoomCount", meetingRoomService.lambdaQuery()
+                .eq(MeetingRoom::getRoomStatus, 0).count());
         model.addAttribute("todayCheckIn", attendanceRecordService.countTodayCheckIn());
 
         // 我的预约数：MyBatis-Plus 的 lambdaQuery 等价于
@@ -126,7 +127,8 @@ public class MainController {
         // 验证码文本存入 session，后续登录时比对
         session.setAttribute("verityCode", lineCaptcha.getCode());
 
-        // 直接将 PNG 图片流写入 HTTP 响应，浏览器会把它当作 <img> 的 src 来渲染
+        // 重试必须重新获取验证码，避免浏览器复用已失效的图片
+        response.setHeader("Cache-Control", "no-store");
         lineCaptcha.write(response.getOutputStream());
     }
 
@@ -195,24 +197,35 @@ public class MainController {
     // POST /registerAction —— 处理注册表单提交
     // ====================================================================
     @PostMapping("/registerAction")
-    public String registerAction(@Valid User user, BindingResult bindingResult,
-                                 String captcha, HttpSession session, Model model) {
-        // 关闭注册时必须在**任何副作用之前**拒绝，不能先建号再提示
+    public String registerAction(@RequestParam(required = false) String username,
+                                 @RequestParam(required = false) String password,
+                                 @RequestParam(required = false) String name,
+                                 @RequestParam(required = false) String email,
+                                 @RequestParam(required = false) String captcha,
+                                 HttpSession session, Model model, RedirectAttributes redirectAttributes) {
         if (!registrationEnabled) {
             model.addAttribute("registrationDisabled", true);
-            model.addAttribute("info", "当前环境未开放注册，请联系管理员开通账号。");
             return "register";
         }
 
-        // ★ BindingResult 拦截逻辑：
-        //   hasErrors() → 说明 @NotBlank 等注解校验未通过（用户留空了必填字段）
-        if (bindingResult.hasErrors()) {
+        model.addAttribute("username", username);
+        model.addAttribute("name", name);
+        model.addAttribute("email", email);
+        if (username == null || username.isBlank() || password == null || password.isBlank()
+                || name == null || name.isBlank()) {
             model.addAttribute("info", "请填写完整的注册信息！");
-            return "register";  // 回到注册页，保留用户已填的数据（Thymeleaf 自动回填）
+            return "register";
+        }
+        if (username.codePointCount(0, username.length()) > 50 || name.codePointCount(0, name.length()) > 50) {
+            model.addAttribute("info", "用户名和姓名各不能超过 50 个字符！");
+            return "register";
+        }
+        if (email != null && !email.isBlank()
+                && (email.codePointCount(0, email.length()) > 100 || !Validator.isEmail(email))) {
+            model.addAttribute("info", "请输入有效邮箱，长度不能超过 100 个字符！");
+            return "register";
         }
 
-        // ---- 验证码校验（防止脚本批量注册垃圾账号）----
-        // 与 loginAction 相同：取出 session 验证码后立即删除，防重放
         String code = (String) session.getAttribute("verityCode");
         session.removeAttribute("verityCode");
         if (code == null || !code.equalsIgnoreCase(captcha)) {
@@ -220,20 +233,20 @@ public class MainController {
             return "register";
         }
 
+        User user = new User();
+        user.setUsername(username);
+        user.setPassword(password);
+        user.setName(name);
+        user.setEmail(email == null || email.isBlank() ? null : email);
         try {
-            // UserServiceImpl.register() 内部：
-            //   1. BCrypt.hashpw() 哈希密码
-            //   2. super.save(user) 写入数据库
             userService.register(user);
         } catch (DuplicateKeyException e) {
-            // username 唯一约束冲突 → 用户名已被占用
             model.addAttribute("info", "用户名已存在，请更换！");
             return "register";
         }
 
-        // 注册成功 → 跳到登录页，提示用户登录
-        model.addAttribute("info", "注册成功，请登录！");
-        return "login";
+        redirectAttributes.addFlashAttribute("info", "注册成功，请登录！");
+        return "redirect:/login";
     }
 
     // ====================================================================
