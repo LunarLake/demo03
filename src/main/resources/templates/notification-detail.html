@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+  <head><th:block th:replace="~{fragments/common-head :: head('通知详情')}"></th:block></head>
+  <body class="d-flex">
+    <th:block th:replace="~{fragments/sidebar :: sidebar}"></th:block>
+    <main class="content-area flex-grow-1">
+      <th:block th:replace="~{fragments/header :: header('通知详情')}"></th:block>
+      <section class="container-fluid p-3 p-md-4">
+        <a class="btn btn-sm btn-outline-secondary mb-3" th:href="@{/notifications}">返回通知中心</a>
+        <article class="card summary-card">
+          <div class="card-body p-md-4">
+            <h2 class="h5 text-break" th:text="${notice.title}"></h2>
+            <p class="small text-muted mb-3">
+              <time th:datetime="${notice.createdAt}"
+                    th:text="${#temporals.format(notice.createdAt, 'yyyy-MM-dd HH:mm')}"></time>
+              <span id="notificationDetailStatus" class="ms-2" role="status"
+                    th:text="${notice.readAt == null ? '未读' : '已读'}"
+                    th:attr="data-id=${notice.readAt == null ? notice.id : null},data-csrf=${_csrf},data-read-url=@{/api/notifications/read}"></span>
+            </p>
+            <p class="text-break mb-3" th:text="${notice.message}"></p>
+            <a class="btn btn-sm btn-outline-primary" th:href="@{${notice.destination}}">查看相关记录</a>
+          </div>
+        </article>
+      </section>
+    </main>
+    <th:block th:replace="~{fragments/common-scripts :: scripts}"></th:block>
+  </body>
+</html>

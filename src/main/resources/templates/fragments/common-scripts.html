@@ -2,9 +2,9 @@
   <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="/js/form-guard.js"></script>
   <script src="/js/confirm-guard.js"></script>
-  <th:block th:if="${session.Id != null}">
+  <th:block th:if="${session.Id != null and notificationPage != true}">
     <div class="modal fade" id="notificationModal" tabindex="-1" aria-labelledby="notificationTitle"
-         th:attr="data-csrf=${_csrf},data-unread-url=@{/api/notifications/unread},data-read-url=@{/api/notifications/read}">
+         th:attr="data-csrf=${_csrf},data-history-url=@{/notifications},data-unread-url=@{/api/notifications/unread},data-read-url=@{/api/notifications/read}">
       <div class="modal-dialog modal-dialog-scrollable">
         <div class="modal-content">
           <div class="modal-header">
@@ -14,14 +14,15 @@
           <ul id="notificationList" class="modal-body list-unstyled mb-0"></ul>
           <div class="modal-footer">
             <span id="notificationError" role="status" class="small text-danger me-auto"></span>
+            <a th:href="@{/notifications}" class="btn btn-outline-secondary">通知中心</a>
             <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">稍后查看</button>
             <button id="notificationRead" type="button" class="btn btn-primary">标为已读</button>
           </div>
         </div>
       </div>
     </div>
-    <script th:src="@{/js/notifications.js}" defer></script>
   </th:block>
+  <script th:if="${session.Id != null}" th:src="@{/js/notifications.js}" defer></script>
   <script>
     const COLLAPSED = "sidebar-collapsed";
     const OPEN = "sidebar-open";

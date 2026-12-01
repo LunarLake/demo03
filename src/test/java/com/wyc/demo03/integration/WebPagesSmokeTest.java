@@ -2,7 +2,9 @@ package com.wyc.demo03.integration;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.wyc.demo03.common.LogInterceptor;
+import com.wyc.demo03.entity.Notification;
 import com.wyc.demo03.entity.User;
+import com.wyc.demo03.mapper.NotificationMapper;
 import com.wyc.demo03.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -23,6 +25,9 @@ import java.util.Objects;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.stringContainsInOrder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,6 +57,7 @@ class WebPagesSmokeTest {
     @Autowired private MockMvc mvc;
     @Autowired private UserService userService;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private NotificationMapper notificationMapper;
     @Autowired private Clock clock;
     @Autowired private com.wyc.demo03.service.ReservationService reservationService;
 
@@ -236,6 +242,84 @@ class WebPagesSmokeTest {
                 .andExpect(jsonPath("$.success").value(true));
         mvc.perform(get("/api/notifications/unread").session(studentSession))
                 .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test
+    void notificationCenterShowsRecentUnreadAndKeepsReadHistoryPrivate() throws Exception {
+        Long studentId = (Long) studentSession.getAttribute("Id");
+        Long adminId = (Long) adminSession.getAttribute("Id");
+        jdbc.update("DELETE FROM t_notification WHERE user_id IN (?, ?)", studentId, adminId);
+        LocalDateTime sent = LocalDateTime.of(2026, 6, 20, 14, 0);
+        Long recent = insertNotice(studentId, "预约已取消", sent, null);
+        Long newest = insertNotice(studentId, "申诉已复核", sent, null);
+        Long oldest = insertNotice(studentId, "最早的通知", sent.minusDays(1), null);
+        insertNotice(adminId, "管理员的私有通知", sent.plusHours(2), null);
+        for (int i = 0; i < 19; i++) {
+            insertNotice(studentId, "已读通知 " + i, sent.minusMinutes(i + 1), sent.plusHours(1));
+        }
+
+        mvc.perform(get("/api/notifications/unread").session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(3)))
+                .andExpect(jsonPath("$.data[0].id").value(newest))
+                .andExpect(jsonPath("$.data[0].createdAt").value("2026-06-20T14:00:00"))
+                .andExpect(jsonPath("$.data[1].id").value(recent))
+                .andExpect(jsonPath("$.data[2].id").value(oldest));
+        mvc.perform(get("/notifications")).andExpect(redirectedUrl("/login"));
+        mvc.perform(get("/my-reservations").session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("data-history-url=\"/notifications\"")))
+                .andExpect(content().string(stringContainsInOrder("sidebar-menu", "我的预约",
+                        "href=\"/notifications\"", "class=\"menu-text\">通知中心</span>", "</nav>")));
+        mvc.perform(get("/notifications").session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(stringContainsInOrder("申诉已复核", "预约已取消", "已读通知 0")))
+                .andExpect(content().string(containsString("href=\"/notifications/" + newest + "\"")))
+                .andExpect(content().string(containsString("href=\"/notifications?page=2\"")))
+                .andExpect(content().string(not(containsString("notificationModal"))))
+                .andExpect(content().string(not(containsString("管理员的私有通知"))));
+        mvc.perform(get("/notifications").session(studentSession).param("page", "2"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("最早的通知")))
+                .andExpect(content().string(not(containsString("申诉已复核"))));
+
+        String detailUrl = "/notifications/" + newest;
+        mvc.perform(get(detailUrl).session(adminSession)).andExpect(status().isNotFound());
+        mvc.perform(get(detailUrl).session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().string(containsString("正文：申诉已复核")))
+                .andExpect(content().string(containsString("data-id=\"" + newest + "\"")))
+                .andExpect(content().string(containsString("href=\"/my-reservations?status=2\"")))
+                .andExpect(content().string(not(containsString("notificationModal"))));
+        mvc.perform(post("/api/notifications/read").session(studentSession)
+                        .param("ids", newest.toString()))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/notifications/read").session(studentSession)
+                        .header("X-CSRF-TOKEN", studentSession.getAttribute("_csrf"))
+                        .param("ids", newest.toString()))
+                .andExpect(jsonPath("$.success").value(true));
+        mvc.perform(get("/api/notifications/unread").session(studentSession))
+                .andExpect(jsonPath("$.data", hasSize(2)))
+                .andExpect(jsonPath("$.data[0].id").value(recent));
+        mvc.perform(get(detailUrl).session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString(">已读</span>")))
+                .andExpect(content().string(not(containsString("data-id=\"" + newest + "\""))));
+        mvc.perform(get("/notifications").session(studentSession))
+                .andExpect(content().string(containsString("申诉已复核")));
+    }
+
+    private Long insertNotice(Long userId, String title, LocalDateTime created, LocalDateTime read) {
+        Notification notice = new Notification();
+        notice.setUserId(userId);
+        notice.setTitle(title);
+        notice.setMessage("正文：" + title);
+        notice.setDestination("/my-reservations?status=2");
+        notice.setCreatedAt(created);
+        notice.setReadAt(read);
+        notificationMapper.insert(notice);
+        return notice.getId();
     }
 
     @Test

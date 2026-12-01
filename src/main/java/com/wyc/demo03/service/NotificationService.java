@@ -2,6 +2,8 @@ package com.wyc.demo03.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.wyc.demo03.common.Pagination;
 import com.wyc.demo03.entity.Appeal;
 import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Notification;
@@ -26,14 +28,28 @@ public class NotificationService {
     private final MeetingRoomMapper rooms;
     private final Clock clock;
 
-    public record Notice(Long id, String title, String message, String destination) {
+    public record Notice(Long id, String title, String message, String destination, LocalDateTime createdAt) {
     }
 
     public List<Notice> unread(Long userId) {
-        return mapper.selectList(new LambdaQueryWrapper<Notification>()
-                        .eq(Notification::getUserId, userId).isNull(Notification::getReadAt)
-                        .orderByAsc(Notification::getId).last("LIMIT " + BATCH_SIZE))
-                .stream().map(n -> new Notice(n.getId(), n.getTitle(), n.getMessage(), n.getDestination())).toList();
+        return mapper.selectList(newestFirst(userId).isNull(Notification::getReadAt).last("LIMIT " + BATCH_SIZE))
+                .stream().map(n -> new Notice(n.getId(), n.getTitle(), n.getMessage(), n.getDestination(), n.getCreatedAt()))
+                .toList();
+    }
+
+    public Page<Notification> history(Long userId, int page) {
+        return mapper.selectPage(Pagination.bounded(page, BATCH_SIZE), newestFirst(userId));
+    }
+
+    public Notification findOwnedNotice(Long userId, Long id) {
+        return mapper.selectOne(new LambdaQueryWrapper<Notification>()
+                .eq(Notification::getId, id).eq(Notification::getUserId, userId));
+    }
+
+    private LambdaQueryWrapper<Notification> newestFirst(Long userId) {
+        return new LambdaQueryWrapper<Notification>()
+                .eq(Notification::getUserId, userId)
+                .orderByDesc(Notification::getCreatedAt, Notification::getId);
     }
 
     public void markRead(Long userId, List<Long> ids) {
