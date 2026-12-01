@@ -1,5 +1,6 @@
 package com.wyc.demo03.controller;
 
+import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.service.MeetingRoomService;
 import com.wyc.demo03.service.RoomMaintenanceService;
@@ -26,7 +27,11 @@ public class RoomMaintenanceController {
 
     @GetMapping
     public String list(Model model) {
-        model.addAttribute("rooms", rooms.list());
+        List<MeetingRoom> allRooms = rooms.list();
+        model.addAttribute("rooms", allRooms);
+        model.addAttribute("legacyMaintenanceRooms", allRooms.stream()
+                .filter(room -> Integer.valueOf(1).equals(room.getRoomStatus()))
+                .toList());
         model.addAttribute("maintenanceWindows", maintenance.upcoming());
         return "room-maintenance";
     }
@@ -55,6 +60,13 @@ public class RoomMaintenanceController {
     public String remove(@RequestParam Long id, RedirectAttributes flash) {
         boolean removed = maintenance.remove(id);
         feedback(flash, removed, removed ? "维护时段已移除" : "该维护安排已不存在");
+        return "redirect:/admin/room-maintenance";
+    }
+
+    @PostMapping("/end-legacy")
+    public String endLegacy(@RequestParam Long roomId, RedirectAttributes flash) {
+        boolean ended = maintenance.endLegacyMaintenance(roomId);
+        feedback(flash, ended, ended ? "旧版维护已结束" : "该会议室已无旧版维护");
         return "redirect:/admin/room-maintenance";
     }
 

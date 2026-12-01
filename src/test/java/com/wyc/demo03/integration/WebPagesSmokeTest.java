@@ -1,9 +1,12 @@
 package com.wyc.demo03.integration;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.wyc.demo03.common.LogInterceptor;
+import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Notification;
 import com.wyc.demo03.entity.User;
+import com.wyc.demo03.mapper.MeetingRoomMapper;
 import com.wyc.demo03.mapper.NotificationMapper;
 import com.wyc.demo03.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +61,7 @@ class WebPagesSmokeTest {
     @Autowired private UserService userService;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private NotificationMapper notificationMapper;
+    @Autowired private MeetingRoomMapper meetingRoomMapper;
     @Autowired private Clock clock;
     @Autowired private com.wyc.demo03.service.ReservationService reservationService;
 
@@ -79,6 +83,51 @@ class WebPagesSmokeTest {
         s.setAttribute("name", user.getName());
         s.setAttribute("role", user.getRole());
         return s;
+    }
+
+    @Test
+    void roomMaintenanceIsManagedFromThePlannedMaintenancePage() throws Exception {
+        String token = "room-maintenance-test";
+        adminSession.setAttribute("_csrf", token);
+        studentSession.setAttribute("_csrf", token);
+        mvc.perform(get("/rooms").session(adminSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("/admin/room-maintenance")))
+                .andExpect(content().string(not(containsString("name=\"roomStatus\""))));
+
+        mvc.perform(post("/room/add").session(adminSession).param("_csrf", token)
+                        .param("roomName", "维护入口测试室").param("capacity", "6").param("roomStatus", "1"))
+                .andExpect(redirectedUrl("/rooms"));
+        MeetingRoom created = meetingRoomMapper.selectOne(Wrappers.<MeetingRoom>lambdaQuery()
+               .eq(MeetingRoom::getRoomName, "维护入口测试室"));
+        assertEquals(0, created.getRoomStatus());
+
+        MeetingRoom legacy = new MeetingRoom();
+        legacy.setRoomName("旧版维护测试室");
+        legacy.setCapacity(6);
+        legacy.setRoomStatus(1);
+        meetingRoomMapper.insert(legacy);
+        String roomId = legacy.getId().toString();
+        mvc.perform(post("/room/update").session(adminSession).param("_csrf", token)
+                        .param("id", roomId).param("roomName", "旧版维护改名").param("capacity", "8")
+                        .param("roomStatus", "0"))
+                .andExpect(redirectedUrl("/rooms"));
+        MeetingRoom edited = meetingRoomMapper.selectById(legacy.getId());
+        assertEquals("旧版维护改名", edited.getRoomName());
+        assertEquals(8, edited.getCapacity());
+        assertEquals(1, edited.getRoomStatus());
+
+        String maintenancePage = "/admin/room-maintenance";
+        mvc.perform(get(maintenancePage).session(adminSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("结束旧版维护")));
+        String endLegacy = maintenancePage + "/end-legacy";
+        mvc.perform(post(endLegacy).session(studentSession).param("_csrf", token).param("roomId", roomId))
+                .andExpect(redirectedUrl("/"));
+        assertEquals(1, meetingRoomMapper.selectById(legacy.getId()).getRoomStatus());
+        mvc.perform(post(endLegacy).session(adminSession).param("_csrf", token).param("roomId", roomId))
+                .andExpect(redirectedUrl(maintenancePage));
+        assertEquals(0, meetingRoomMapper.selectById(legacy.getId()).getRoomStatus());
     }
 
     @Test

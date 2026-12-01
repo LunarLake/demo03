@@ -4,13 +4,14 @@
 -- 用途：答辩/演示前把系统恢复到"干净但可用"的状态。
 --       保留账号、房间、设备和规则 v1，清空业务记录、信用流水及 v1 之后的规则版本。
 --
--- 执行：mysql -u root -p db02 < sql/init-demo.sql
+-- 从项目根目录执行，显式指定可复位的演示库（下例为研讨室演示库）：
+--   mysql -u root -p --default-character-set=utf8mb4 --database=room_demo -e "source sql/init-demo.sql"
 --
 -- !! 只用于演示环境。会清空预约、签到、信用、申诉、指令与日志 !!
 -- =============================================================
 
-USE db02;
 SET NAMES utf8mb4;
+START TRANSACTION;
 
 -- 业务数据按依赖顺序清空（无外键，顺序仅便于阅读）
 DELETE FROM t_reservation_slot;
@@ -42,6 +43,8 @@ UPDATE t_device SET online = 0, last_heartbeat_at = NULL;
 
 -- 房间恢复可用、容量 6
 UPDATE t_meeting_room SET room_status = 0, capacity = 6;
+
+COMMIT;
 
 SELECT '复位完成' AS result,
        (SELECT COUNT(*) FROM t_reservation)     AS reservations,

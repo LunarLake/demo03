@@ -82,7 +82,7 @@
                       class="btn btn-sm btn-outline-secondary"
                       data-bs-toggle="modal"
                       data-bs-target="#editRoomModal"
-                      th:attr="data-room-id=${room.id},data-room-name=${room.roomName},data-capacity=${room.capacity},data-equipment=${room.equipment},data-room-status=${room.roomStatus}"
+                      th:attr="data-room-id=${room.id},data-room-name=${room.roomName},data-capacity=${room.capacity},data-equipment=${room.equipment}"
                     >
                       编辑
                     </button>
@@ -158,13 +158,6 @@
                 <label class="form-label">设备设施</label
                 ><input type="text" class="form-control" name="equipment" />
               </div>
-              <div class="mb-3">
-                <label class="form-label">状态</label>
-                <select class="form-select" name="roomStatus" required>
-                  <option value="0">正常</option>
-                  <option value="1">维护中</option>
-                </select>
-              </div>
             </div>
             <div class="modal-footer">
               <button type="submit" class="btn btn-primary">保存</button>
@@ -227,13 +220,6 @@
                   id="editEquipment"
                 />
               </div>
-              <div class="mb-3">
-                <label class="form-label">状态</label>
-                <select class="form-select" name="roomStatus" id="editStatus" required>
-                  <option value="0">正常</option>
-                  <option value="1">维护中</option>
-                </select>
-              </div>
             </div>
             <div class="modal-footer">
               <button type="submit" class="btn btn-primary">保存修改</button>
@@ -256,8 +242,6 @@
             button.getAttribute("data-capacity");
           document.getElementById("editEquipment").value =
             button.getAttribute("data-equipment") || "";
-          document.getElementById("editStatus").value =
-            button.getAttribute("data-room-status");
         });
     </script>
   </body>

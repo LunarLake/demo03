@@ -15,8 +15,7 @@
 # 没有真机、但想验证"真实 Broker 链路"时，用环境变量把模拟器开回来：
 #   SIMULATOR_ENABLED=true ./mvnw spring-boot:run -Dspring-boot.run.profiles=mqtt-broker
 #
-# 下面的默认值对应 deploy/mosquitto/passwd 里的演示账号，装上 Broker 即可跑通。
-# 正式部署必须用 MQTT_PASSWORD 覆盖，不要沿用这里的演示密码。
+# 按 docs/MQTT通道部署说明.md 创建 Broker 账号。用 MQTT_PASSWORD 提供实际密码。
 # =============================================================
 
 app:

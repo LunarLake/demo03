@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,7 +30,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * MeetingRoomServiceImpl（更新/删除的活跃预约守卫）与 LogServiceImpl 的单元测试。
+ * MeetingRoomServiceImpl（房间资料与删除守卫）与 LogServiceImpl 的单元测试。
  */
 @ExtendWith(MockitoExtension.class)
 class MeetingRoomAndLogServiceTest {
@@ -54,31 +55,29 @@ class MeetingRoomAndLogServiceTest {
     }
 
     @Test
-    void saveInsertsValidRoom() {
-        MeetingRoom room = roomWithStatus(0);
+    void saveInsertsRoomWithoutLegacyMaintenance() {
+        MeetingRoom room = roomWithStatus(1);
         room.setId(null);
         when(meetingRoomMapper.insert(room)).thenReturn(1);
 
         assertTrue(meetingRoomService.save(room));
+        assertEquals(0, room.getRoomStatus());
     }
 
     @ParameterizedTest
     @CsvSource({
-            ",6,0,会议室名称不能为空白",
-            "'   ',6,0,会议室名称不能为空白",
-            "'\u00a0\u3000',6,0,会议室名称不能为空白",
-            "会议室,,0,容纳人数必须是正整数",
-            "会议室,0,0,容纳人数必须是正整数",
-            "会议室,-1,0,容纳人数必须是正整数",
-            "会议室,6,,请选择有效的会议室状态",
-            "会议室,6,2,请选择有效的会议室状态"
+            ",6,会议室名称不能为空白",
+            "'   ',6,会议室名称不能为空白",
+            "'\u00a0\u3000',6,会议室名称不能为空白",
+            "会议室,,容纳人数必须是正整数",
+            "会议室,0,容纳人数必须是正整数",
+            "会议室,-1,容纳人数必须是正整数"
     })
-    void roomWritesRejectInvalidFields(String name, Integer capacity, Integer status, String message) {
+    void roomWritesRejectInvalidFields(String name, Integer capacity, String message) {
         MeetingRoom room = new MeetingRoom();
         room.setId(1L);
         room.setRoomName(name);
         room.setCapacity(capacity);
-        room.setRoomStatus(status);
 
         assertEquals(message, assertThrows(IllegalArgumentException.class,
                 () -> meetingRoomService.save(room)).getMessage());
@@ -87,79 +86,23 @@ class MeetingRoomAndLogServiceTest {
         verifyNoInteractions(meetingRoomMapper, reservationMapper);
     }
 
-    // ============ MeetingRoomServiceImpl.updateRoom ============
-
-    @Test
-    void updateRoomRejectsMaintenanceWhenActiveReservationsExist() {
-        // Arrange：房间从正常切换为维护中，存在活跃预约
-        MeetingRoom room = roomWithStatus(1);
-
-        MeetingRoom existing = new MeetingRoom();
-        existing.setId(1L);
-        existing.setRoomStatus(0);
-        when(meetingRoomMapper.selectByIdForUpdate(1L)).thenReturn(existing);
-        when(reservationMapper.selectCount(any())).thenReturn(2L);
-
-        // Act
-        String result = meetingRoomService.updateRoom(room);
-
-        // Assert
-        assertEquals("has_active:2", result);
-        verify(meetingRoomMapper, never()).updateById(any(MeetingRoom.class));
-    }
-
-    @Test
-    void updateRoomProceedsWhenNoActiveReservations() {
-        // Arrange
-        MeetingRoom room = roomWithStatus(1);
-
-        MeetingRoom existing = new MeetingRoom();
-        existing.setId(1L);
-        existing.setRoomStatus(0);
-        when(meetingRoomMapper.selectByIdForUpdate(1L)).thenReturn(existing);
-        when(reservationMapper.selectCount(any())).thenReturn(0L);
-        when(meetingRoomMapper.updateById(any(MeetingRoom.class))).thenReturn(1);
-
-        // Act
-        String result = meetingRoomService.updateRoom(room);
-
-        // Assert
-        assertEquals("success", result);
-        verify(meetingRoomMapper).updateById(room);
-    }
-
-    @Test
-    void updateRoomSkipsGuardWhenNotSwitchingToMaintenance() {
-        // Arrange：房间状态不变（保持正常），无需守卫检查
-        MeetingRoom room = roomWithStatus(0);
-        when(meetingRoomMapper.updateById(any(MeetingRoom.class))).thenReturn(1);
-
-        // Act
-        String result = meetingRoomService.updateRoom(room);
-
-        // Assert
-        assertEquals("success", result);
-        verify(reservationMapper, never()).selectCount(any());
-    }
-
     @ParameterizedTest
     @ValueSource(ints = {0, 1})
-    void updateRoomReportsMissingWhenNoRowWasUpdated(int status) {
+    void updateRoomOnlyWritesBasicInfo(int status) {
         MeetingRoom room = roomWithStatus(status);
-        if (status == 1) {
-            when(meetingRoomMapper.selectByIdForUpdate(1L)).thenReturn(roomWithStatus(status));
-        }
+        when(meetingRoomMapper.updateById(room)).thenReturn(1);
+
+        assertEquals("success", meetingRoomService.updateRoom(room));
+        assertNull(room.getRoomStatus());
+        verifyNoInteractions(reservationMapper);
+    }
+
+    @Test
+    void updateRoomReportsMissingWhenNoRowWasUpdated() {
+        MeetingRoom room = roomWithStatus(0);
         when(meetingRoomMapper.updateById(room)).thenReturn(0);
 
         assertEquals("not_found", meetingRoomService.updateRoom(room));
-        verifyNoInteractions(reservationMapper);
-    }
-
-    @Test
-    void updateRoomReportsMissingWhenMaintenanceLookupFindsNoRoom() {
-        assertEquals("not_found", meetingRoomService.updateRoom(roomWithStatus(1)));
-        verify(meetingRoomMapper, never()).updateById(any(MeetingRoom.class));
-        verifyNoInteractions(reservationMapper);
     }
 
     // ============ MeetingRoomServiceImpl.deleteRoom ============

@@ -33,22 +33,6 @@ class AdminOpsTest {
     // ============ RoomController 管理操作 ============
 
     @Test
-    void roomUpdateShowsActiveReservationHint() {
-        // Arrange
-        MeetingRoomService meetingRoomService = mock(MeetingRoomService.class);
-        RoomController controller = new RoomController(meetingRoomService);
-        when(meetingRoomService.updateRoom(any())).thenReturn("has_active:3");
-
-        // Act
-        MeetingRoom room = new MeetingRoom();
-        String view = controller.update(room, new BeanPropertyBindingResult(room, "meetingRoom"),
-                mock(org.springframework.web.servlet.mvc.support.RedirectAttributes.class));
-
-        // Assert
-        assertEquals("redirect:/rooms", view);
-    }
-
-    @Test
     void roomUpdateSuccess() {
         // Arrange
         MeetingRoomService meetingRoomService = mock(MeetingRoomService.class);

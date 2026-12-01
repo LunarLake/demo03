@@ -66,7 +66,21 @@
                     </form>
                   </td>
                 </tr>
-                <tr th:if="${#lists.isEmpty(maintenanceWindows)}"><td colspan="5" class="ui-empty-cell">暂无维护安排</td></tr>
+                <tr th:each="room : ${legacyMaintenanceRooms}">
+                  <td th:text="${room.roomName}"></td>
+                  <td colspan="2">未设起止时间</td>
+                  <td>旧版手动维护</td>
+                  <td>
+                    <form th:action="@{/admin/room-maintenance/end-legacy}" method="post" data-confirm="确定结束这间会议室的旧版维护？">
+                      <input type="hidden" name="_csrf" th:value="${_csrf}" />
+                      <input type="hidden" name="roomId" th:value="${room.id}" />
+                      <button class="btn btn-outline-danger btn-sm" type="submit">结束旧版维护</button>
+                    </form>
+                  </td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(maintenanceWindows) and #lists.isEmpty(legacyMaintenanceRooms)}">
+                  <td colspan="5" class="ui-empty-cell">暂无维护安排</td>
+                </tr>
               </tbody>
             </table>
           </div>

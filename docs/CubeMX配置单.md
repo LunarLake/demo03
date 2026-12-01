@@ -1,12 +1,12 @@
 # CubeMX 配置单 · 门禁终端固件
 
-> **文档状态**：✅ 有效 · 配置已落到 `Hardware/Overall.ioc`
+> 独立 `Overall` 固件工程的外设配置参考，对应 `Hardware/Overall.ioc`。接线见[硬件接线与上电自检](硬件接线与上电自检.md)，运行环境见[系统部署说明书](系统部署说明书.md)。
 
-> 适用：智慧研讨室门禁终端（ROOM-A-01 / ROOM-B-01）  
-> 目标芯片：**STM32F103ZET6**（LQFP144，512KB Flash / 64KB RAM）  
-> 开发板：正点原子 ZET6 系列（精英版 / 战舰版），板载 USB 串口与 8266 模块插座  
-> 参照模板：`D:/code/AIoT/AIOT_Device_STM32F103_WIFI`  
-> 硬件依据：`D:/精英STM32F103  资料/精英V2 硬件参考手册_V1.0.pdf`（§1.2.2 IO 分配总表、§2.1.17/19/20/22）  
+> 适用：智慧研讨室门禁终端（ROOM-A-01 / ROOM-B-01）
+> 目标芯片：**STM32F103ZET6**（LQFP144，512KB Flash / 64KB RAM）
+> 开发板：正点原子 ZET6 系列（精英版 / 战舰版），板载 USB 串口与 8266 模块插座
+> 参照模板：`AIOT_Device_STM32F103_WIFI` 课程工程
+> 硬件依据：《精英 V2 硬件参考手册》V1.0（§1.2.2 IO 分配总表、§2.1.17/19/20/22）
 > 编写日期：2026-11-26（v4，按精英 V2 手册校正引脚，硬件到货后定稿）
 
 ## 0. 开工前
@@ -166,7 +166,7 @@
 
 ## 2.8 屏幕（SSD1306 128×64）专项说明
 
-对照你给的资料包 `D:/Edge_download/IIC-OLED显示屏资料(SSD1306)/`：
+参考模块配套的 SSD1306 I²C OLED 资料。
 
 | 项          | 值                                         |
 | ---------- | ----------------------------------------- |
@@ -246,7 +246,7 @@ Priority Group 保持默认 `4 bits for pre-emption priority`。
 
 ## 5. 与模板工程的 5 处关键差异（很重要）
 
-模板是"TCP 透传 + JSON"的物联网课程工程，本项目是"TCP 上跑 MQTT"。能直接复用的是 `ATK_MW8266_detect()`、`WIFI_Connect()`、`tcpserver_connect()`、`set_8266_at_mode()` 四个函数——把 `tcpserver_connect("192.168.x.x","1883")` 的 IP 指向跑 Mosquitto 的笔记本、端口改 **1883**，这条 TCP 就是 MQTT 通道。下面五处必须改：
+模板是"TCP 透传 + JSON"的物联网课程工程，本项目是"TCP 上跑 MQTT"。能直接复用的是 `ATK_MW8266_detect()`、`WIFI_Connect()`、`tcpserver_connect()`、`set_8266_at_mode()` 四个函数——调用 `tcpserver_connect()` 时，填入设备能访问的 Broker 地址和实际监听端口（默认 `1883`）。这条 TCP 连接用来传送 MQTT 消息。下面五处必须改：
 
 
 | # | 模板做法 | 本项目改成 | 原因 |

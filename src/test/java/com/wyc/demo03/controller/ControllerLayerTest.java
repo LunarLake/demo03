@@ -125,8 +125,7 @@ class ControllerLayerTest {
     void roomWritesRejectMalformedCapacity(String path) throws Exception {
         mockMvc.perform(post(path)
                         .param("roomName", "会议室")
-                        .param("capacity", "abc")
-                        .param("roomStatus", "0"))
+                        .param("capacity", "abc"))
                 .andExpect(redirectedUrl("/rooms"))
                 .andExpect(flash().attribute("info", "会议室表单有无效字段，请检查后重试"));
         verifyNoInteractions(meetingRoomService);
@@ -139,8 +138,7 @@ class ControllerLayerTest {
 
         mockMvc.perform(post("/room/add")
                         .param("roomName", "   ")
-                        .param("capacity", "6")
-                        .param("roomStatus", "0"))
+                        .param("capacity", "6"))
                 .andExpect(redirectedUrl("/rooms"))
                 .andExpect(flash().attribute("info", "会议室名称不能为空白"));
     }
@@ -152,8 +150,7 @@ class ControllerLayerTest {
         mockMvc.perform(post("/room/update")
                         .param("id", "99")
                         .param("roomName", "会议室")
-                        .param("capacity", "6")
-                        .param("roomStatus", "0"))
+                        .param("capacity", "6"))
                 .andExpect(redirectedUrl("/rooms"))
                 .andExpect(flash().attribute("info", "会议室不存在或已被删除，请刷新后重试"));
     }
@@ -173,7 +170,7 @@ class ControllerLayerTest {
 
         mockMvc.perform(post("/room/delete/99"))
                 .andExpect(redirectedUrl("/rooms"))
-                .andExpect(flash().attribute("info", "该会议室有历史预约，无法删除。如需停止预约，可设为维护中"));
+                .andExpect(flash().attribute("info", "该会议室有历史预约，无法删除。如需暂停预约，请设置计划维护"));
     }
 
     @Test
@@ -182,7 +179,7 @@ class ControllerLayerTest {
 
         mockMvc.perform(post("/room/delete/99"))
                 .andExpect(redirectedUrl("/rooms"))
-                .andExpect(flash().attribute("info", "该会议室已绑定设备，无法删除。如需停止预约，可设为维护中"));
+                .andExpect(flash().attribute("info", "该会议室已绑定设备，无法删除。如需暂停预约，请设置计划维护"));
     }
 
     @Test

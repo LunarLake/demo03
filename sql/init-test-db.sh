@@ -22,7 +22,12 @@ PASSWORD="${2:-}"
 DB="${DB_TEST_NAME:-db02_test}"
 MYSQL_BIN="${MYSQL_BIN:-mysql}"
 
-ARGS=(-u "$USER_NAME")
+if [[ ! "$DB" =~ ^[a-zA-Z0-9_]+$ || "$DB" =~ ^[dD][bB]02$ ]]; then
+  echo 'DB_TEST_NAME 必须是独立测试库名，仅可包含字母、数字和下划线。' >&2
+  exit 1
+fi
+
+ARGS=(-h "${DB_HOST:-localhost}" -P "${DB_PORT:-3306}" -u "$USER_NAME")
 if [ -n "$PASSWORD" ]; then
   ARGS+=("-p$PASSWORD")
 fi
@@ -31,10 +36,7 @@ echo ">>> 重建测试库：$DB"
 "$MYSQL_BIN" "${ARGS[@]}" -e \
   "DROP DATABASE IF EXISTS \`$DB\`; CREATE DATABASE \`$DB\` DEFAULT CHARACTER SET utf8mb4 DEFAULT COLLATE utf8mb4_general_ci;"
 
-# schema-v2.sql 里的 CREATE DATABASE / USE 写死指向 db02，
-# 建测试库时要剥掉这两段，库名改由命令行参数指定。
-sed -e '/^CREATE DATABASE/,/;$/d' -e '/^USE db02;/d' sql/schema-v2.sql \
-  | "$MYSQL_BIN" "${ARGS[@]}" --default-character-set=utf8mb4 "$DB"
+"$MYSQL_BIN" "${ARGS[@]}" --default-character-set=utf8mb4 --database="$DB" < sql/schema-v2.sql
 
 COUNT=$("$MYSQL_BIN" "${ARGS[@]}" -N -B "$DB" -e "SELECT COUNT(*) FROM t_meeting_room;")
 echo ">>> 完成：$DB 已重建，房间数 = $COUNT"

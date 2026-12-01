@@ -1,54 +1,11 @@
--- =============================================================
--- demo03 智慧研讨室预约与门禁管理系统 — 数据库 v2（软硬件结合版）
--- =============================================================
--- 依据：docs/重构改造计划.md（第 3 节数据模型 / 第 4 节状态机）
---      项目更新可行性计划.docx（3.2.1 时段规则、3.2.2 三层审核、3.2.3 签到开门、3.2.4 提醒释放）
---
--- 目标数据库：MySQL 8.0（db02）
--- 执行方式：
---   mysql -u root -p < sql/schema-v2.sql
---
--- !! 警告：本脚本会 DROP 全部业务表，重复执行将清空数据 !!
---    仅用于全新初始化。v1→v2 的迁移脚本已移除，已有数据的环境请先备份，
---    再手工比对本脚本的结构差异。
---
--- 与 v1（sql/schema.sql）的差异摘要：
---   1. t_reservation 状态码重定义（7 态，码 4 废弃），新增规则/决策/审计字段
---   2. 新增 t_reservation_slot —— 「房间+日期+单元序号」唯一占用，并发仲裁靠唯一键
---   3. 签到码从 t_reservation 拆到 t_checkin_code —— 需要独立的撤销位与有效期
---   4. 新增规则版本 / 信用账本 / 申诉工单 / 设备 / 指令 / 开门记录 / 业务审计 共 8 张表
---   5. t_attendance_record 增加 method / success，reservation_id 提为唯一键
--- =============================================================
-
-CREATE DATABASE IF NOT EXISTS db02
-    DEFAULT CHARACTER SET utf8mb4
-    DEFAULT COLLATE utf8mb4_general_ci;
-
-USE db02;
+-- 智慧研讨室预约与门禁管理系统 v2 · MySQL 8.0 初始化
+-- 先创建空数据库，再显式选择目标库。从项目根目录执行，例如：
+--   mysql -u root -p --default-character-set=utf8mb4 --database=db02 -e "source sql/schema-v2.sql"
+-- 脚本创建当前 Web 使用的表，并写入演示数据。已有库请查阅 docs/系统部署说明书.md 的升级说明。
 
 SET NAMES utf8mb4;
 
--- 无外键约束：与项目既有惯例一致（MyBatis-Plus），一致性由业务层与事务保证。
--- 但所有该唯一的地方都建了 UNIQUE KEY —— 并发安全不依赖应用层判断。
-
-DROP TABLE IF EXISTS t_access_log;
-DROP TABLE IF EXISTS t_device_command;
-DROP TABLE IF EXISTS t_device;
-DROP TABLE IF EXISTS t_notification;
-DROP TABLE IF EXISTS t_appeal;
-DROP TABLE IF EXISTS t_credit_log;
-DROP TABLE IF EXISTS t_credit_account;
-DROP TABLE IF EXISTS t_rule_config;
-DROP TABLE IF EXISTS t_rule_version;
-DROP TABLE IF EXISTS t_audit_log;
-DROP TABLE IF EXISTS t_checkin_code;
-DROP TABLE IF EXISTS t_reservation_slot;
-DROP TABLE IF EXISTS t_attendance_record;
-DROP TABLE IF EXISTS t_reservation;
-DROP TABLE IF EXISTS t_room_maintenance;
-DROP TABLE IF EXISTS t_meeting_room;
-DROP TABLE IF EXISTS t_user;
-DROP TABLE IF EXISTS t_log;
+-- 表之间的引用由业务事务维护，唯一约束用于防止重复记录与重复占用。
 
 -- -------------------------------------------------------------
 -- 1. t_user —— 用户表（结构不变）
@@ -69,12 +26,12 @@ CREATE TABLE t_user (
 
 -- -------------------------------------------------------------
 -- 2. t_meeting_room —— 房间表（结构不变）
---    一期按可行性报告固定 2 间、每间容量 6 人；room_status=1 表示维护中。
+--    初始有 2 间容量为 6 的房间。新维护排期存入 t_room_maintenance，room_status 兼容历史状态。
 -- -------------------------------------------------------------
 CREATE TABLE t_meeting_room (
     id          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '房间主键ID',
     room_name   VARCHAR(100) NOT NULL                COMMENT '房间名称/房间号',
-    capacity    INT          DEFAULT NULL            COMMENT '容量（人）。一期固定 6',
+    capacity    INT          DEFAULT NULL            COMMENT '容量（人）',
     equipment   VARCHAR(255) DEFAULT NULL            COMMENT '设备清单，顿号分隔文本',
     room_status TINYINT      NOT NULL DEFAULT 0      COMMENT '0-正常可用，1-维护中',
     PRIMARY KEY (id)
@@ -95,7 +52,7 @@ CREATE TABLE t_room_maintenance (
 -- -------------------------------------------------------------
 -- 3. t_reservation —— 预约表（核心业务表，v2 重定义）
 --
---    状态机 reservation_status（详见 docs/重构改造计划.md 第 4 节）：
+--    状态机 reservation_status（详见 docs/角色权限与业务规则.md）：
 --      0 = 待审批 PENDING          —— 不占单元，可有多笔并存
 --      1 = 已通过 APPROVED         —— 占单元
 --      2 = 已拒绝 REJECTED         —— 终止
@@ -299,7 +256,7 @@ CREATE TABLE t_appeal (
     replacement_reservation_id BIGINT DEFAULT NULL COMMENT '复核安排的替代预约ID',
     reason            VARCHAR(500) NOT NULL                COMMENT '申诉说明',
     evidence          VARCHAR(500) DEFAULT NULL            COMMENT '凭证说明或链接（一期不做文件上传）',
-    status            VARCHAR(20)  NOT NULL                COMMENT 'SUBMITTED/UPHELD/REVOKED/PARTIAL',
+    status            VARCHAR(20)  NOT NULL                COMMENT 'SUBMITTED/UPHELD/REVOKED，PARTIAL 仅用于历史记录',
     original_decision VARCHAR(300) DEFAULT NULL            COMMENT '原处理结论与依据的规则版本快照',
     rule_version_id   BIGINT       DEFAULT NULL            COMMENT '原判定的规则版本',
     reviewer_id       BIGINT       DEFAULT NULL            COMMENT '复核人（必须非原审核人）',
@@ -426,7 +383,7 @@ INSERT INTO t_meeting_room (room_name, capacity, equipment, room_status) VALUES
 ('研讨室A', 6, '白板、电源插座、显示屏', 0),
 ('研讨室B', 6, '白板、电源插座',         0);
 
--- 演示账号：5 个虚构账号，统一密码 demo123（仅演示环境）
+-- 演示账号：6 个虚构账号，统一密码 demo123（仅演示环境）
 -- 密码哈希对应明文 demo123，由 Hutool BCrypt（$2a$10）生成。
 -- 生产/正式部署必须替换，系统当前没有修改密码功能。
 INSERT INTO t_user (username, password, name, role, email) VALUES
@@ -472,6 +429,6 @@ INSERT INTO t_device (device_code, room_id, secret, firmware_ver, online) VALUES
 -- 初始化完成。
 -- 校验：
 --   SELECT COUNT(*) FROM t_meeting_room;   -- 2
---   SELECT COUNT(*) FROM t_user;           -- 5
+--   SELECT COUNT(*) FROM t_user;           -- 6
 --   SELECT param_key, param_value FROM t_rule_config WHERE version_id = 1;
 -- =============================================================

@@ -7,7 +7,9 @@ import jakarta.servlet.http.HttpSession;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.validation.BindingResult;
+import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.InitBinder;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
@@ -75,6 +77,11 @@ public class RoomController {
         return "rooms";
     }
 
+    @InitBinder("meetingRoom")
+    void bindRoomFields(WebDataBinder binder) {
+        binder.setAllowedFields("id", "roomName", "capacity", "equipment");
+    }
+
     @PostMapping("/room/add")
     public String add(MeetingRoom room, BindingResult binding, RedirectAttributes ra) {
         if (binding.hasErrors()) {
@@ -97,9 +104,7 @@ public class RoomController {
         }
         try {
             String result = meetingRoomService.updateRoom(room);
-            if (result.startsWith("has_active:")) {
-                ra.addFlashAttribute("info", "该会议室有" + result.substring(11) + "个活跃预约，无法设为维护中");
-            } else if ("success".equals(result)) {
+            if ("success".equals(result)) {
                 ra.addFlashAttribute("info", "会议室信息更新成功");
             } else {
                 ra.addFlashAttribute("info", "会议室不存在或已被删除，请刷新后重试");
@@ -116,11 +121,11 @@ public class RoomController {
         if (result.startsWith("has_active:")) {
             ra.addFlashAttribute("info", "该会议室有" + result.substring(11) + "个活跃预约，无法删除");
         } else if ("has_history".equals(result)) {
-            ra.addFlashAttribute("info", "该会议室有历史预约，无法删除。如需停止预约，可设为维护中");
+            ra.addFlashAttribute("info", "该会议室有历史预约，无法删除。如需暂停预约，请设置计划维护");
         } else if ("has_maintenance".equals(result)) {
             ra.addFlashAttribute("info", "该会议室有计划维护，请先移除维护安排");
         } else if ("has_bound_devices".equals(result)) {
-            ra.addFlashAttribute("info", "该会议室已绑定设备，无法删除。如需停止预约，可设为维护中");
+            ra.addFlashAttribute("info", "该会议室已绑定设备，无法删除。如需暂停预约，请设置计划维护");
         } else if ("success".equals(result)) {
             ra.addFlashAttribute("info", "会议室已删除");
         } else {

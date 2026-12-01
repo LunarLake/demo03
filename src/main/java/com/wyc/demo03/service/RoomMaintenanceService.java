@@ -1,5 +1,6 @@
 package com.wyc.demo03.service;
 
+import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.RoomMaintenance;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.mapper.ReservationMapper;
@@ -52,6 +53,14 @@ public class RoomMaintenanceService {
         window.setCreatedBy(adminId);
         mapper.insert(window);
         return List.of();
+    }
+
+    public boolean endLegacyMaintenance(Long roomId) {
+        return rooms.lambdaUpdate()
+                .eq(MeetingRoom::getId, roomId)
+                .eq(MeetingRoom::getRoomStatus, 1)
+                .set(MeetingRoom::getRoomStatus, 0)
+                .update();
     }
 
     @Transactional
