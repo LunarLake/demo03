@@ -339,6 +339,7 @@ class TemplateRenderingTest {
 
         assertTrue(html.contains("学生一") && html.contains("学生二"));
         assertTrue(html.contains("<option value=\"UPHELD\">维持原判</option>"));
+        assertTrue(html.matches("(?s).*<textarea\\b[^>]*name=\"note\"[^>]*\\brequired\\b[^>]*>.*"));
         assertTrue(html.contains("<option value=\"REVOKED\">申诉成立</option>"));
         assertFalse(html.contains("<option value=\"PARTIAL\""));
         assertTrue(html.contains("一号会议室") && html.contains("2026-10-21 10:00 至 2026-10-21 10:30"));
@@ -353,7 +354,7 @@ class TemplateRenderingTest {
     }
 
     @Test
-    @DisplayName("规则配置页：8 个参数按白名单渲染，且带范围提示")
+    @DisplayName("规则配置页：按白名单渲染参数，且带范围提示")
     void ruleConfigPageRendersWhitelist() {
         var params = java.util.Arrays.stream(com.wyc.demo03.domain.RuleParamKey.values())
                 .map(k -> new RuleConfigService.ParamView(k.name(), k.label(), k.unit(),
@@ -375,7 +376,8 @@ class TemplateRenderingTest {
                         + countOccurrences(html, "name=\"MAX_CONTINUOUS_MINUTES\"")
                         + countOccurrences(html, "name=\"MANUAL_REVIEW_HEADCOUNT\"")
                         + countOccurrences(html, "name=\"MANUAL_REVIEW_DUE_HOURS\"")
-                        + countOccurrences(html, "name=\"BASE_RULE_MIN_CREDIT\""));
+                        + countOccurrences(html, "name=\"BASE_RULE_MIN_CREDIT\"")
+                        + countOccurrences(html, "name=\"TEACHER_OVERRIDE_HOURS\""));
         assertTrue(html.contains("基础规则"), "必须说明基础规则只读");
         assertTrue(html.contains("新版本"), "必须说明每次保存会生成新版本");
     }

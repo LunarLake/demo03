@@ -15,7 +15,7 @@ import java.util.Map;
 /**
  * 附加规则配置（管理员）。
  *
- * <p>只开放 {@link com.wyc.demo03.domain.RuleParamKey} 里的 8 个数值参数，
+ * <p>只开放 {@link com.wyc.demo03.domain.RuleParamKey} 白名单中的数值参数，
  * 不能写表达式 —— 参数化才能穷举测试。
  * 每次保存生成**新版本**，历史判定不受影响。
  */

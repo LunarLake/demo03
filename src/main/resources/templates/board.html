@@ -53,6 +53,9 @@
 
         <div id="boardWarning" class="alert alert-warning py-2 mb-2 d-none" role="status"></div>
 
+        <p th:if="${session.role == 'TEACHER'}" id="teacherOverrideHint"
+           class="small text-muted mb-2" role="status" hidden></p>
+
         <!-- 排期网格 -->
         <div class="board-scroll">
           <div class="board-grid" id="boardGrid" aria-label="房间排期表"></div>

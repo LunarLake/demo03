@@ -108,7 +108,7 @@ class ReservationServiceImplTest {
                 new NoActiveViolationRule()), params, schema);
 
         service = new ReservationServiceImpl(attendanceRecordService, meetingRoomService, userService,
-                slotService, checkinCodeService, creditService, engine, schema, properties,
+                slotService, checkinCodeService, creditService, engine, params, schema, properties,
                 auditLogMapper, userMapper, clock, deviceNotifier, mock(com.wyc.demo03.mapper.RoomMaintenanceMapper.class),
                 mock(com.wyc.demo03.service.NotificationService.class));
         ReflectionTestUtils.setField(service, "baseMapper", reservationMapper);
@@ -426,6 +426,7 @@ class ReservationServiceImplTest {
 
             var result = service.submit(form(start, start.plusHours(1)), 9L, "TEACHER");
             assertEquals("override_cutoff", result.errorCode());
+            assertTrue(result.message().contains("超过 2 小时"));
             verify(slotService, never()).release(anyLong());
         }
 

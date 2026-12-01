@@ -149,6 +149,9 @@ public class AppealServiceImpl implements AppealService {
 
         boolean bookingRemedy = Appeal.TargetType.RESERVATION.name().equals(appeal.getTargetType())
                 && status == Appeal.Status.REVOKED;
+        if (status == Appeal.Status.UPHELD && (note == null || note.isBlank())) {
+            throw new IllegalArgumentException("维持原判时，请填写拒绝申诉的理由");
+        }
         if (bookingRemedy && (note == null || note.isBlank())) {
             throw new IllegalArgumentException("预约申诉成立时，请填写向申请人提供的具体处理结果");
         }

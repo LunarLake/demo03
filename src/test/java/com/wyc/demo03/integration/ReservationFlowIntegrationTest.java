@@ -2,12 +2,15 @@ package com.wyc.demo03.integration;
 
 import com.wyc.demo03.common.SlotConflictException;
 import com.wyc.demo03.domain.ReservationStatus;
+import com.wyc.demo03.domain.RuleParamKey;
+import com.wyc.demo03.domain.SlotSchema;
 import com.wyc.demo03.entity.CheckinCode;
 import com.wyc.demo03.entity.Appeal;
 import com.wyc.demo03.service.AppealService;
 import com.wyc.demo03.service.NotificationService;
 import com.wyc.demo03.service.RoomBoardService;
 import com.wyc.demo03.service.RoomMaintenanceService;
+import com.wyc.demo03.service.RuleConfigService;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.entity.User;
 import com.wyc.demo03.mapper.CheckinCodeMapper;
@@ -65,6 +68,8 @@ class ReservationFlowIntegrationTest {
     @Autowired private NotificationService notifications;
     @Autowired private RoomMaintenanceService maintenance;
     @Autowired private RoomBoardService board;
+    @Autowired private RuleConfigService rules;
+    @Autowired private SlotSchema slotSchema;
 
     private User student;
     private User teacher;
@@ -207,6 +212,20 @@ class ReservationFlowIntegrationTest {
         var studentResult = reservationService.submit(form(3), student.getId(), "STUDENT");
         assertEquals(ReservationStatus.APPROVED, studentResult.status());
 
+        int index = slotSchema.indexOf(slotStart);
+        String overrideKey = RuleParamKey.TEACHER_OVERRIDE_HOURS.name();
+        rules.publish(Map.of(overrideKey, "168"), adminId, "调整教师覆盖时限");
+        var restricted = board.build(slotStart.toLocalDate(), teacher.getId(), "TEACHER");
+        assertEquals(168, restricted.teacherOverrideHours());
+        assertFalse(restricted.rooms().get(0).slots().get(index).actionable());
+        var denied = reservationService.submit(form(3), teacher.getId(), "TEACHER");
+        assertEquals("override_cutoff", denied.errorCode());
+        assertTrue(denied.message().contains("超过 168 小时"));
+
+        rules.publish(Map.of(overrideKey, "2"), adminId, "恢复默认覆盖时限");
+        var available = board.build(slotStart.toLocalDate(), teacher.getId(), "TEACHER");
+        assertEquals(2, available.teacherOverrideHours());
+        assertTrue(available.rooms().get(0).slots().get(index).actionable());
         var teacherResult = reservationService.submit(form(3), teacher.getId(), "TEACHER");
         assertTrue(teacherResult.accepted(), "教师应能覆盖尚未开始的学生预约");
 
@@ -218,6 +237,21 @@ class ReservationFlowIntegrationTest {
                 .anyMatch(n -> n.title().equals("预约已被教师覆盖")));
         assertEquals(0, slotMapper.findByReservationId(studentResult.reservationId()).size());
         assertEquals(4, slotMapper.findByReservationId(teacherResult.reservationId()).size());
+    }
+
+    @Test
+    void acceptedReservationAppealCanCloseWithOnlyReviewNote() {
+        var original = reservationService.submit(form(3), student.getId(), "STUDENT");
+        assertTrue(original.approvedImmediately());
+        assertTrue(reservationService.submit(form(3), teacher.getId(), "TEACHER").approvedImmediately());
+        Appeal appeal = appealService.submit(student.getId(), Appeal.TargetType.RESERVATION,
+                original.reservationId(), "希望重新安排时间", null);
+
+        Appeal decided = appealService.decide(appeal.getId(), adminId, Appeal.Status.REVOKED, "请自行重新预约");
+
+        assertEquals(Appeal.Status.REVOKED.name(), decided.getStatus());
+        assertEquals("请自行重新预约", decided.getReviewNote());
+        assertNull(decided.getReplacementReservationId());
     }
 
     @Test

@@ -9,8 +9,6 @@ import static com.wyc.demo03.common.RoleConstant.STUDENT;
 import static com.wyc.demo03.common.RoleConstant.TEACHER;
 
 public final class ReservationPolicy {
-    public static final int TEACHER_OVERRIDE_HOURS = 2;
-
     private ReservationPolicy() {
     }
 
@@ -27,10 +25,9 @@ public final class ReservationPolicy {
                 || (ADMIN.equals(role) && TEACHER.equals(ownerRole));
     }
 
-    public static boolean canOverrideTime(String role, Reservation owner, LocalDateTime now) {
+    public static boolean canOverrideTime(Reservation owner, LocalDateTime now, int leadHours) {
         return owner.statusOrNull() == ReservationStatus.APPROVED
                 && owner.getStartTime() != null
-                && now.isBefore(TEACHER.equals(role)
-                        ? owner.getStartTime().minusHours(TEACHER_OVERRIDE_HOURS) : owner.getStartTime());
+                && now.isBefore(owner.getStartTime().minusHours(leadHours));
     }
 }

@@ -170,7 +170,7 @@ public class RuleConfigServiceImpl implements RuleConfigService {
         return value;
     }
 
-    /** 把 RuleParams 摊平成 key → value，避免在多个地方重复写 8 组 getter。 */
+    /** 把 RuleParams 摊平成 key → value，用于规则表单和版本发布。 */
     private static Map<String, Integer> asMap(RuleParams p) {
         Map<String, Integer> map = new LinkedHashMap<>();
         map.put(RuleParamKey.AUTO_APPROVE_CREDIT.name(), p.autoApproveCredit());
@@ -181,6 +181,7 @@ public class RuleConfigServiceImpl implements RuleConfigService {
         map.put(RuleParamKey.MANUAL_REVIEW_HEADCOUNT.name(), p.manualReviewHeadcount());
         map.put(RuleParamKey.MANUAL_REVIEW_DUE_HOURS.name(), p.manualReviewDueHours());
         map.put(RuleParamKey.BASE_RULE_MIN_CREDIT.name(), p.baseRuleMinCredit());
+        map.put(RuleParamKey.TEACHER_OVERRIDE_HOURS.name(), p.teacherOverrideHours());
         return map;
     }
 
@@ -193,6 +194,7 @@ public class RuleConfigServiceImpl implements RuleConfigService {
                 m.getOrDefault(RuleParamKey.MAX_CONTINUOUS_MINUTES.name(), RuleParamKey.MAX_CONTINUOUS_MINUTES.defaultValue()),
                 m.getOrDefault(RuleParamKey.MANUAL_REVIEW_HEADCOUNT.name(), RuleParamKey.MANUAL_REVIEW_HEADCOUNT.defaultValue()),
                 m.getOrDefault(RuleParamKey.MANUAL_REVIEW_DUE_HOURS.name(), RuleParamKey.MANUAL_REVIEW_DUE_HOURS.defaultValue()),
-                m.getOrDefault(RuleParamKey.BASE_RULE_MIN_CREDIT.name(), RuleParamKey.BASE_RULE_MIN_CREDIT.defaultValue()));
+                m.getOrDefault(RuleParamKey.BASE_RULE_MIN_CREDIT.name(), RuleParamKey.BASE_RULE_MIN_CREDIT.defaultValue()),
+                m.getOrDefault(RuleParamKey.TEACHER_OVERRIDE_HOURS.name(), RuleParamKey.TEACHER_OVERRIDE_HOURS.defaultValue()));
     }
 }

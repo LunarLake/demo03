@@ -234,6 +234,19 @@ class AppealServiceImplTest {
     }
 
     @Test
+    void upheldAppealRequiresReason() {
+        when(appealMapper.selectById(100L)).thenReturn(submitted(APPLICANT, "RESERVATION", 42L));
+
+        var missing = assertThrows(IllegalArgumentException.class,
+                () -> service.decide(100L, REVIEWER, Appeal.Status.UPHELD, null));
+        var blank = assertThrows(IllegalArgumentException.class,
+                () -> service.decide(100L, REVIEWER, Appeal.Status.UPHELD, " \t\n"));
+        assertEquals("维持原判时，请填写拒绝申诉的理由", missing.getMessage());
+        assertEquals(missing.getMessage(), blank.getMessage());
+        verify(appealMapper, never()).decideIfSubmitted(anyLong(), anyString(), anyLong(), anyString(), any());
+    }
+
+    @Test
     @DisplayName("不能复核自己的申诉")
     void rejectsSelfReview() {
         when(appealMapper.selectById(100L)).thenReturn(submitted(APPLICANT, "RESERVATION", 42L));

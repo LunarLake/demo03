@@ -27,6 +27,7 @@ import com.wyc.demo03.entity.User;
 import com.wyc.demo03.mapper.AuditLogMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
 import com.wyc.demo03.rule.RuleEngine;
+import com.wyc.demo03.rule.RuleParamsProvider;
 import com.wyc.demo03.service.AttendanceRecordService;
 import com.wyc.demo03.service.CheckinCodeService;
 import com.wyc.demo03.service.CreditService;
@@ -85,6 +86,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
     private final CheckinCodeService checkinCodeService;
     private final CreditService creditService;
     private final RuleEngine ruleEngine;
+    private final RuleParamsProvider ruleParamsProvider;
     private final SlotSchema slotSchema;
     private final SlotProperties slotProperties;
     private final AuditLogMapper auditLogMapper;
@@ -226,6 +228,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
 
         List<Reservation> owners = loadOwners(occupied);
         Map<Long, String> ownerRoles = loadRoles(owners);
+        int leadHours = admin || owners.isEmpty() ? 0 : ruleParamsProvider.current().teacherOverrideHours();
         LocalDateTime now = now();
 
         for (Reservation owner : owners) {
@@ -245,9 +248,9 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
             if (owner.hasStarted(now) || owner.statusOrNull() == ReservationStatus.CHECKED_IN) {
                 return SubmitResult.fail("override_started", "该预约已开始或已签到，无法覆盖");
             }
-            if (!ReservationPolicy.canOverrideTime(role, owner, now)) {
-                return SubmitResult.fail("override_cutoff", "教师须在原预约开始前 "
-                        + ReservationPolicy.TEACHER_OVERRIDE_HOURS + " 小时之前完成覆盖");
+            if (!ReservationPolicy.canOverrideTime(owner, now, leadHours)) {
+                return SubmitResult.fail("override_cutoff", admin ? "该预约当前无法覆盖"
+                        : "学生原预约距离开始须超过 " + leadHours + " 小时才可覆盖");
             }
         }
         if (admin && !owners.isEmpty() && (!overrideConfirmed || !validCancellationReason(submittedReason))) {

@@ -33,7 +33,7 @@ class RuleEngineTest {
     }
 
     private RuleParams params(int maxContinuousMinutes) {
-        return new RuleParams(90, 70, 120, 3, maxContinuousMinutes, 5, 24, 60);
+        return new RuleParams(90, 70, 120, 3, maxContinuousMinutes, 5, 24, 60, RuleParams.defaults().teacherOverrideHours());
     }
 
     @Test

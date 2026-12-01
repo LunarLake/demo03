@@ -65,7 +65,7 @@ public interface RuleConfigService {
     /** 当前生效参数（含默认值填充）。 */
     RuleParams currentParams();
 
-    /** 配置页展示用：8 个白名单参数及其当前值。 */
+    /** 配置页展示用：白名单参数及其当前值。 */
     List<ParamView> currentParamsView();
 
     /** 历史版本，按版本号倒序。 */

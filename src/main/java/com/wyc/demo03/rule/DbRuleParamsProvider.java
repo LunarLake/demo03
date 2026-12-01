@@ -61,7 +61,8 @@ public class DbRuleParamsProvider implements RuleParamsProvider {
                 intOf(values, RuleParamKey.MAX_CONTINUOUS_MINUTES, defaults.maxContinuousMinutes()),
                 intOf(values, RuleParamKey.MANUAL_REVIEW_HEADCOUNT, defaults.manualReviewHeadcount()),
                 intOf(values, RuleParamKey.MANUAL_REVIEW_DUE_HOURS, defaults.manualReviewDueHours()),
-                intOf(values, RuleParamKey.BASE_RULE_MIN_CREDIT, defaults.baseRuleMinCredit()));
+                intOf(values, RuleParamKey.BASE_RULE_MIN_CREDIT, defaults.baseRuleMinCredit()),
+                intOf(values, RuleParamKey.TEACHER_OVERRIDE_HOURS, defaults.teacherOverrideHours()));
     }
 
     private int intOf(Map<String, String> values, RuleParamKey key, int fallback) {

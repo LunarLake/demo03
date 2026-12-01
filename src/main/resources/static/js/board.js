@@ -28,6 +28,7 @@
   let overrideSelection = null;
   const errorBox = document.getElementById('boardError');
   const warningBox = document.getElementById('boardWarning');
+  const teacherOverrideHint = document.getElementById('teacherOverrideHint');
   const toastEl = document.getElementById('toast');
   const toastText = document.getElementById('toastText');
   const selAdjust = document.getElementById('selAdjust');
@@ -69,6 +70,10 @@
     if (!board) return;
     warningBox.textContent = board.warning || '';
     warningBox.classList.toggle('d-none', !board.warning);
+    if (teacherOverrideHint && board.teacherOverrideHours != null) {
+      teacherOverrideHint.textContent = '学生原预约距离开始须超过 ' + board.teacherOverrideHours + ' 小时，教师才可覆盖。';
+      teacherOverrideHint.hidden = false;
+    }
 
     // 列数来自后端 SlotSchema，避免 CSS 里硬编码 56 与实际配置脱节
     grid.style.setProperty('--slot-count', String(board.slotsPerDay));

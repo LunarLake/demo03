@@ -458,7 +458,8 @@ JOIN (
     SELECT 'MAX_CONTINUOUS_MINUTES',            '240'        UNION ALL
     SELECT 'MANUAL_REVIEW_HEADCOUNT',           '5'          UNION ALL
     SELECT 'MANUAL_REVIEW_DUE_HOURS',           '24'         UNION ALL
-    SELECT 'BASE_RULE_MIN_CREDIT',              '60'
+    SELECT 'BASE_RULE_MIN_CREDIT',              '60'         UNION ALL
+    SELECT 'TEACHER_OVERRIDE_HOURS',             '2'
 ) p
 WHERE v.version_no = 1;
 

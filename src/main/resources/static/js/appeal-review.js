@@ -1,10 +1,26 @@
 (() => {
   document.querySelectorAll('[data-appeal-review]').forEach((form) => {
     const replacement = form.querySelector('[data-replacement]');
+    const { status, note } = form.elements;
+    const required = form.querySelector('[data-note-required]');
+
+    function validateNote() {
+      const message = status.value === 'UPHELD' ? '请填写拒绝申诉的理由。' : '请填写具体的复核意见。';
+      note.setCustomValidity(note.required && !note.value.trim() ? message : '');
+    }
+
+    function syncNote() {
+      note.required = status.value === 'UPHELD' || Boolean(replacement);
+      required.hidden = !note.required;
+      validateNote();
+    }
+
+    status.addEventListener('change', syncNote);
+    note.addEventListener('input', validateNote);
+    syncNote();
     if (!replacement) return;
 
-    const { status, note, replacementRoomId: room, replacementStart: start, replacementEnd: end } = form.elements;
-    const required = form.querySelector('[data-note-required]');
+    const { replacementRoomId: room, replacementStart: start, replacementEnd: end } = form.elements;
     const arrange = replacement.querySelector('[data-arrange]');
     const fields = replacement.querySelector('[data-replacement-fields]');
     const date = replacement.querySelector('[data-replacement-date]');
@@ -12,10 +28,6 @@
     const refresh = replacement.querySelector('[data-refresh-slots]');
     let request;
     let available;
-
-    function validateNote() {
-      note.setCustomValidity(note.required && !note.value.trim() ? '请填写具体的复核意见。' : '');
-    }
 
     function resetTimes() {
       available = null;
@@ -72,9 +84,6 @@
 
     function syncReplacement() {
       const accepted = status.value === 'REVOKED';
-      required.hidden = !accepted;
-      note.required = accepted;
-      validateNote();
       replacement.hidden = !accepted;
       if (!accepted) arrange.checked = false;
       fields.hidden = fields.disabled = !arrange.checked;
@@ -82,7 +91,6 @@
     }
 
     status.addEventListener('change', syncReplacement);
-    note.addEventListener('input', validateNote);
     arrange.addEventListener('change', syncReplacement);
     room.addEventListener('change', loadAvailability);
     date.addEventListener('change', loadAvailability);

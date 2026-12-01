@@ -158,6 +158,9 @@ class RuleConfigServiceImplTest {
         assertEquals(93, page.getParams().stream()
                 .filter(p -> p.getKey().equals("AUTO_APPROVE_CREDIT"))
                 .findFirst().orElseThrow().getCurrentValue());
+        assertEquals(2, page.getParams().stream()
+                .filter(p -> p.getKey().equals("TEACHER_OVERRIDE_HOURS"))
+                .findFirst().orElseThrow().getCurrentValue(), "旧版本缺少新参数时使用默认时限");
         verify(ruleVersionMapper).findCurrent(any(LocalDateTime.class));
     }
 
@@ -264,7 +267,7 @@ class RuleConfigServiceImplTest {
     }
 
     @Test
-    @DisplayName("配置页展示 8 个白名单参数，并带上当前值")
+    @DisplayName("配置页展示白名单参数，并带上当前值")
     void currentParamsViewCoversWhitelist() {
         var views = service.currentParamsView();
 

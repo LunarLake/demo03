@@ -12,8 +12,7 @@
 
         <div class="alert alert-light border small">
           基础规则（账号有效、15 分钟对齐、容量、单元不重叠、信用分下限、违规记录）由系统内置且只读，
-          这里只能调整附加规则的数值。每次保存都会生成<b>新版本</b>，
-          已有预约仍按当时的版本判定，不受影响。
+          发布参数会生成<b>新版本</b>。教师发起覆盖时，系统按当前生效版本校验原预约距离开始的时间。
           <div class="mt-2">
             当前生效版本 <span th:if="${version != null}"
               th:text="|v${version.versionNo}（${#temporals.format(version.effectiveFrom, 'yyyy-MM-dd HH:mm')}）|"
