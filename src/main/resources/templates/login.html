@@ -104,6 +104,7 @@
         align-items: start;
       }
       .captcha-box {
+        padding: 0;
         height: 46px;
         border: 1px solid #cbd5e1;
         border-radius: 12px;
@@ -185,20 +186,28 @@
                 class="form-control"
                 id="username"
                 name="username"
+                autocomplete="username"
                 placeholder="请输入用户名"
                 required
               />
             </div>
             <div class="mb-3">
               <label for="password" class="form-label">密码</label>
-              <input
-                type="password"
-                class="form-control"
-                id="password"
-                name="password"
-                placeholder="请输入密码"
-                required
-              />
+              <div class="input-group">
+                <input
+                  type="password"
+                  class="form-control"
+                  id="password"
+                  name="password"
+                  autocomplete="current-password"
+                  placeholder="请输入密码"
+                  required
+                />
+                <button type="button" class="btn btn-outline-secondary"
+                        data-password-toggle aria-controls="password" aria-label="显示密码" aria-pressed="false">
+                  <i class="bi bi-eye" aria-hidden="true"></i>
+                </button>
+              </div>
             </div>
             <div class="mb-3">
               <label for="captcha" class="form-label">图片校验码</label>
@@ -215,19 +224,19 @@
                   />
                   <div class="captcha-tip">点击右侧验证码可刷新</div>
                 </div>
-                <div
-                  class="captcha-box"
-                  id="refreshCaptcha"
-                  style="cursor: pointer"
-                >
+                <button type="button" class="captcha-box" id="refreshCaptcha" aria-label="刷新图片校验码">
                   <img
-                    src="/verityImg"
+                    th:src="@{/verityImg(v=${#dates.createNow().time})}"
+                    alt="图片校验码"
                     width="120"
                     height="46"
-                    onclick="this.src = '/verityImg?' + Math.random()"
                   />
-                </div>
+                </button>
               </div>
+            </div>
+            <div class="form-check mb-3" id="rememberUsernameOption" hidden>
+              <input class="form-check-input" type="checkbox" id="rememberUsername" />
+              <label class="form-check-label" for="rememberUsername">在此浏览器记住用户名</label>
             </div>
             <button type="submit" class="btn btn-primary w-100 login-btn">
               登录系统
@@ -239,6 +248,7 @@
         </div>
       </section>
     </div>
-    <script src="/js/form-guard.js"></script>
+    <script th:src="@{/js/auth-forms.js}"></script>
+    <script th:src="@{/js/form-guard.js}"></script>
   </body>
 </html>

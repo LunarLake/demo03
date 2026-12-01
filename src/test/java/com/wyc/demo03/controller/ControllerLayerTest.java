@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -284,6 +285,7 @@ class ControllerLayerTest {
         mockMvc.perform(post("/registerAction").session(session)
                         .param("username", "newuser")
                         .param("password", "123456")
+                        .param("passwordConfirmation", "123456")
                         .param("name", "新用户")
                         .param("email", "newuser@example.org")
                         .param("captcha", "AAAA"))
@@ -293,7 +295,7 @@ class ControllerLayerTest {
                 .andExpect(model().attribute("username", "newuser"))
                 .andExpect(model().attribute("name", "新用户"))
                 .andExpect(model().attribute("email", "newuser@example.org"))
-                .andExpect(model().attributeDoesNotExist("user", "password", "captcha"));
+                .andExpect(model().attributeDoesNotExist("user", "password", "passwordConfirmation", "captcha"));
         assertNull(session.getAttribute("verityCode"));
         verifyNoInteractions(userService);
     }
@@ -314,6 +316,30 @@ class ControllerLayerTest {
     }
 
     @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = "123457")
+    void registerActionRejectsMissingOrMismatchedPasswordConfirmation(String confirmation) throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(mainController, "registrationEnabled", true);
+        MockHttpSession session = new MockHttpSession();
+        session.setAttribute("verityCode", "ABCD");
+        var request = post("/registerAction").session(session)
+                .param("username", "newuser")
+                .param("password", "123456")
+                .param("name", "新用户")
+                .param("captcha", "ABCD");
+        if (confirmation != null) {
+            request.param("passwordConfirmation", confirmation);
+        }
+
+        mockMvc.perform(request)
+                .andExpect(status().isOk())
+                .andExpect(view().name("register"))
+                .andExpect(model().attribute("info", "两次输入的密码不一致！"))
+                .andExpect(model().attributeDoesNotExist("password", "passwordConfirmation"));
+        verifyNoInteractions(userService);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"username", "name", "email"})
     void registerActionRejectsValuesWiderThanDatabaseColumns(String field) throws Exception {
         org.springframework.test.util.ReflectionTestUtils.setField(mainController, "registrationEnabled", true);
@@ -325,6 +351,7 @@ class ControllerLayerTest {
         mockMvc.perform(post("/registerAction")
                         .param("username", "username".equals(field) ? submitted : "newuser")
                         .param("password", "123456")
+                        .param("passwordConfirmation", "123456")
                         .param("name", "name".equals(field) ? submitted : "新用户")
                         .param("email", "email".equals(field) ? submitted : "newuser@example.org")
                         .param("captcha", "ABCD"))
@@ -345,13 +372,14 @@ class ControllerLayerTest {
         mockMvc.perform(post("/registerAction").session(session)
                         .param("username", "existing")
                         .param("password", "123456")
+                        .param("passwordConfirmation", "123456")
                         .param("name", "新用户")
                         .param("captcha", "ABCD"))
                 .andExpect(status().isOk())
                 .andExpect(view().name("register"))
                 .andExpect(model().attribute("info", "用户名已存在，请更换！"))
                 .andExpect(model().attribute("username", "existing"))
-                .andExpect(model().attributeDoesNotExist("user", "password", "captcha"));
+                .andExpect(model().attributeDoesNotExist("user", "password", "passwordConfirmation", "captcha"));
     }
 
     @Test
@@ -364,6 +392,7 @@ class ControllerLayerTest {
         mockMvc.perform(post("/registerAction").session(session)
                         .param("username", username)
                         .param("password", "123456")
+                        .param("passwordConfirmation", "123456")
                         .param("name", "新用户")
                         .param("captcha", "abcd")
                         .param("id", "101")

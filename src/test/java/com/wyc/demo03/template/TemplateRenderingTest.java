@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,15 +79,32 @@ class TemplateRenderingTest {
     }
 
     @Test
+    void failedLoginRendersCacheBustedCaptchaAndKeepsSensitiveInputsEmpty() {
+        String html = engine().process("login", context(null, model(
+                "info", "验证码错误或已失效！", "captcha", "secret-captcha", "password", "secret-password")));
+
+        assertTrue(html.contains("验证码错误或已失效！"));
+        assertTrue(Pattern.compile("src=\"/verityImg\\?v=\\d+\"").matcher(html).find());
+        assertTrue(html.contains("id=\"rememberUsername\""));
+        assertTrue(html.contains("data-password-toggle aria-controls=\"password\""));
+        assertFalse(html.contains("secret-captcha"));
+        assertFalse(html.contains("secret-password"));
+    }
+
+    @Test
     void registerShowsErrorAndEscapesOnlyNonSensitiveValues() {
         String html = engine().process("register", context(null, model(
                 "info", "用户名已存在，请更换！", "username", "user\"name", "name", "姓名&教研",
-                "email", "user@example.org", "password", "secret-password", "captcha", "secret-captcha")));
+                "email", "user@example.org", "password", "secret-password", "captcha", "secret-captcha",
+                "passwordConfirmation", "secret-confirmation")));
 
         assertTrue(html.contains("用户名已存在，请更换！"));
         assertTrue(html.contains("value=\"user&quot;name\""));
         assertTrue(html.contains("value=\"姓名&amp;教研\""));
         assertTrue(html.contains("value=\"user@example.org\""));
+        assertTrue(html.contains("name=\"passwordConfirmation\""));
+        assertTrue(html.contains("data-password-toggle aria-controls=\"passwordConfirmation\""));
+        assertFalse(html.contains("secret-confirmation"));
         assertFalse(html.contains("secret-password"));
         assertFalse(html.contains("secret-captcha"));
     }

@@ -95,7 +95,7 @@ public class MainController {
     // ====================================================================
     // GET /login —— 登录页面
     // ====================================================================
-    // 页面中的验证码图片通过 <img src="/verityImg"> 触发另一个请求来生成。
+    // 页面通过单独的 /verityImg 请求生成验证码。
     @GetMapping("/login")
     public String login() {
         return "login";
@@ -199,6 +199,7 @@ public class MainController {
     @PostMapping("/registerAction")
     public String registerAction(@RequestParam(required = false) String username,
                                  @RequestParam(required = false) String password,
+                                 @RequestParam(required = false) String passwordConfirmation,
                                  @RequestParam(required = false) String name,
                                  @RequestParam(required = false) String email,
                                  @RequestParam(required = false) String captcha,
@@ -214,6 +215,10 @@ public class MainController {
         if (username == null || username.isBlank() || password == null || password.isBlank()
                 || name == null || name.isBlank()) {
             model.addAttribute("info", "请填写完整的注册信息！");
+            return "register";
+        }
+        if (!password.equals(passwordConfirmation)) {
+            model.addAttribute("info", "两次输入的密码不一致！");
             return "register";
         }
         if (username.codePointCount(0, username.length()) > 50 || name.codePointCount(0, name.length()) > 50) {
