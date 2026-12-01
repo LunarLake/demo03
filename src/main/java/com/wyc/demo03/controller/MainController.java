@@ -33,7 +33,7 @@ import java.io.IOException;
  *   GET  /verityImg          → 输出图片流，不返回视图
  *   POST /loginAction        → 登录成功重定向 /，失败返回 login 视图
  *   POST /registerAction     → 注册成功重定向 /login，失败返回 register 视图
- *   GET  /logout             → 使 session 失效，重定向 /login
+ *   POST /logout             → 使 session 失效，重定向 /login
  */
 @Controller
 public class MainController {
@@ -128,6 +128,7 @@ public class MainController {
         session.setAttribute("verityCode", lineCaptcha.getCode());
 
         // 重试必须重新获取验证码，避免浏览器复用已失效的图片
+        response.setContentType("image/png");
         response.setHeader("Cache-Control", "no-store");
         lineCaptcha.write(response.getOutputStream());
     }
@@ -255,9 +256,9 @@ public class MainController {
     }
 
     // ====================================================================
-    // GET /logout —— 注销登录
+    // POST /logout —— 注销登录
     // ====================================================================
-    @GetMapping("/logout")
+    @PostMapping("/logout")
     public String logout(HttpSession session) {
         session.invalidate();
         return "redirect:/login";

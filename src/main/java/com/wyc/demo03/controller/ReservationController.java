@@ -1,6 +1,7 @@
 package com.wyc.demo03.controller;
 
 import com.wyc.demo03.common.ApiResponse;
+import com.wyc.demo03.common.Pagination;
 import com.wyc.demo03.config.SlotProperties;
 import com.wyc.demo03.common.SlotConflictException;
 import com.wyc.demo03.entity.MeetingRoom;
@@ -117,6 +118,8 @@ public class ReservationController {
     @ResponseBody
     @PostMapping("/api/reservation/apply")
     public ApiResponse<Map<String, Object>> applyApi(@Valid Reservation form, BindingResult bindingResult,
+                                                     @RequestParam(defaultValue = "false") boolean overrideConfirmed,
+                                                     @RequestParam(required = false) String overrideReason,
                                                      HttpSession session) {
         if (bindingResult.hasErrors()) {
             return ApiResponse.fail("请填写完整的预约信息");
@@ -125,10 +128,14 @@ public class ReservationController {
         String role = (String) session.getAttribute("role");
         ReservationService.SubmitResult result;
         try {
-            result = reservationService.submit(form, userId, role);
+            result = overrideConfirmed
+                    ? reservationService.submit(form, userId, role, true, overrideReason)
+                    : reservationService.submit(form, userId, role);
         } catch (SlotConflictException ex) {
             // 唯一键仲裁失败：事务已回滚，这里只负责把原因说清楚
             return ApiResponse.fail("该时段刚被其他人占用，请重新选择");
+        } catch (IllegalStateException ex) {
+            return ApiResponse.fail(ex.getMessage());
         }
         if (!result.accepted()) {
             return ApiResponse.fail(result.message());
@@ -197,7 +204,7 @@ public class ReservationController {
                                  Model model, HttpSession session) {
         Long userId = (Long) session.getAttribute("Id");
         model.addAttribute("reservationPage", reservationService.findByUserIdWithRoomPage(
-                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, size),
+                Pagination.bounded(page, size),
                 userId, status));
         model.addAttribute("status", status);
         model.addAttribute("viewNow", LocalDateTime.now(clock));
@@ -214,6 +221,7 @@ public class ReservationController {
         int dueHours = ruleConfigService.currentParams().manualReviewDueHours();
         model.addAttribute("approvals", reservationService.findApprovals());
         model.addAttribute("recentUsedReservations", reservationService.findRecentUsedReservations());
+        model.addAttribute("upcomingManagedReservations", reservationService.findUpcomingManagedReservations());
         model.addAttribute("overdue", reservationService.countPendingOverdue(dueHours));
         model.addAttribute("dueHours", dueHours);
         exposeCheckinPolicy(model);
@@ -302,17 +310,14 @@ public class ReservationController {
         }
 
         model.addAttribute("reservationId", reservationId);
-        // success_door_pending / success_door_failed 也属于"签到已完成"，不能再显示重试表单
-        boolean finished = result.startsWith("success")
+        boolean finished = "success".equals(result)
                 || "already_checked_in".equals(result) || "expired".equals(result)
                 || "too_many_attempts".equals(result) || "error".equals(result);
         model.addAttribute("checkInFinished", finished);
         exposeCheckinPolicy(model);
-        model.addAttribute("infoType", result.startsWith("success") ? "success" : "danger");
+        model.addAttribute("infoType", "success".equals(result) ? "success" : "danger");
         model.addAttribute("info", switch (result) {
             case "success" -> "签到成功！" + doorMessage;
-            case "success_door_pending" -> "签到成功！开门指令已下发，请稍候门禁确认。";
-            case "success_door_failed" -> "签到成功！但门禁未能开锁，请联系管理员或使用备用钥匙。";
             case "wrong_code" -> "签到码错误！";
             case "too_many_attempts" -> "签到码错误次数过多，本次签到已锁定，请联系管理员！";
             case "too_early" -> "尚未到签到时间（签到从预约开始时刻起开放）。";
@@ -376,6 +381,19 @@ public class ReservationController {
         return "redirect:/my-reservations";
     }
 
+    @PostMapping("/reservation/admin-cancel")
+    public String adminCancel(@RequestParam Long id, @RequestParam String reason,
+                              HttpSession session, RedirectAttributes ra) {
+        try {
+            reservationService.cancelAsAdmin(id, (Long) session.getAttribute("Id"), reason);
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return fail(ra, ex.getMessage(), "/reservation/detail/" + id);
+        }
+        ra.addFlashAttribute("infoType", "success");
+        ra.addFlashAttribute("info", "预约已取消");
+        return "redirect:/reservation/detail/" + id;
+    }
+
     @GetMapping("/reservation/detail/{id}")
     public String detail(@PathVariable Long id, Model model) {
         Map<String, Object> detail = reservationService.findDetailById(id);
@@ -383,6 +401,7 @@ public class ReservationController {
             return "redirect:/reservation/approve-list";
         }
         model.addAttribute("detail", detail);
+        model.addAttribute("viewNow", LocalDateTime.now(clock));
         model.addAttribute("accessLogs", accessService.recentLogs(id));
         model.addAttribute("deviceCommands", accessService.recentCommands(id));
         exposeCheckinPolicy(model);

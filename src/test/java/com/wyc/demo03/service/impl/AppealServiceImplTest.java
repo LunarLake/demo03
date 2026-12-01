@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -57,7 +58,8 @@ class AppealServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new AppealServiceImpl(appealMapper, reservationMapper, creditLogMapper,
-                creditService, userService, auditLogMapper, clock);
+                creditService, userService, auditLogMapper, clock, mock(com.wyc.demo03.service.ReservationService.class),
+                mock(com.wyc.demo03.service.NotificationService.class));
     }
 
     private Reservation reservation(Long ownerId, int statusCode) {
@@ -211,6 +213,23 @@ class AppealServiceImplTest {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> service.decide(100L, REVIEWER, Appeal.Status.REVOKED, "评".repeat(501)));
         assertEquals("复核说明不能超过 500 字", ex.getMessage());
+        verify(appealMapper, never()).decideIfSubmitted(anyLong(), anyString(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    void rejectsPartialDecision() {
+        assertThrows(IllegalArgumentException.class,
+                () -> service.decide(100L, REVIEWER, Appeal.Status.PARTIAL, "历史结论"));
+        verify(appealMapper, never()).decideIfSubmitted(anyLong(), anyString(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    void requiresReviewNoteForAcceptedReservationAppeal() {
+        when(appealMapper.selectById(100L)).thenReturn(submitted(APPLICANT, "RESERVATION", 42L));
+
+        var ex = assertThrows(IllegalArgumentException.class,
+                () -> service.decide(100L, REVIEWER, Appeal.Status.REVOKED, "  "));
+        assertTrue(ex.getMessage().contains("具体处理结果"));
         verify(appealMapper, never()).decideIfSubmitted(anyLong(), anyString(), anyLong(), anyString(), any());
     }
 

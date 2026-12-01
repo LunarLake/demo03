@@ -2,6 +2,26 @@
   <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="/js/form-guard.js"></script>
   <script src="/js/confirm-guard.js"></script>
+  <th:block th:if="${session.Id != null}">
+    <div class="modal fade" id="notificationModal" tabindex="-1" aria-labelledby="notificationTitle"
+         th:attr="data-csrf=${_csrf},data-unread-url=@{/api/notifications/unread},data-read-url=@{/api/notifications/read}">
+      <div class="modal-dialog modal-dialog-scrollable">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h2 id="notificationTitle" class="modal-title h5">未读通知</h2>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+          </div>
+          <ul id="notificationList" class="modal-body list-unstyled mb-0"></ul>
+          <div class="modal-footer">
+            <span id="notificationError" role="status" class="small text-danger me-auto"></span>
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">稍后查看</button>
+            <button id="notificationRead" type="button" class="btn btn-primary">标为已读</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script th:src="@{/js/notifications.js}" defer></script>
+  </th:block>
   <script>
     const COLLAPSED = "sidebar-collapsed";
     const OPEN = "sidebar-open";

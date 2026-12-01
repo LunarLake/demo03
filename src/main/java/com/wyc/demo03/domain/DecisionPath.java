@@ -24,7 +24,11 @@ public enum DecisionPath {
     MANUAL_REJECTED("人工拒绝"),
 
     /** 教师预约：单元无冲突时自动通过。 */
-    TEACHER_AUTO("教师自动通过");
+    TEACHER_AUTO("教师自动通过"),
+
+    ADMIN_DIRECT("管理员直接预约"),
+
+    APPEAL_REBUILD("申诉安排替代预约");
 
     private final String label;
 

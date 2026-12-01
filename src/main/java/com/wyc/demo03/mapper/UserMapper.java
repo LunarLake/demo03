@@ -40,4 +40,7 @@ public interface UserMapper extends BaseMapper<User> {
      */
     @Select("SELECT id FROM t_user WHERE id = #{id} FOR UPDATE")
     Long lockById(@Param("id") Long id);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM t_user WHERE id = #{id} AND role = 'ADMIN')")
+    boolean isAdministrator(@Param("id") Long id);
 }

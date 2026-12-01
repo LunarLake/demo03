@@ -2,7 +2,7 @@
 -- init-demo.sql —— 演示前一键复位业务数据（P8-T03）
 -- =============================================================
 -- 用途：答辩/演示前把系统恢复到"干净但可用"的状态。
---       保留账号、房间、设备、规则版本，清空所有业务记录与信用流水。
+--       保留账号、房间、设备和规则 v1，清空业务记录、信用流水及 v1 之后的规则版本。
 --
 -- 执行：mysql -u root -p db02 < sql/init-demo.sql
 --
@@ -16,7 +16,9 @@ SET NAMES utf8mb4;
 DELETE FROM t_reservation_slot;
 DELETE FROM t_checkin_code;
 DELETE FROM t_attendance_record;
+DELETE FROM t_notification;
 DELETE FROM t_appeal;
+DELETE FROM t_room_maintenance;
 DELETE FROM t_credit_log;
 DELETE FROM t_reservation;
 
@@ -32,7 +34,8 @@ UPDATE t_credit_account SET score = 100, updated_at = NOW();
 DELETE FROM t_rule_config WHERE version_id IN
     (SELECT id FROM (SELECT id FROM t_rule_version WHERE version_no > 1) t);
 DELETE FROM t_rule_version WHERE version_no > 1;
-UPDATE t_rule_version SET effective_from = NOW() WHERE version_no = 1;
+-- 使用与初始化相同的历史时间，避免演示时钟回拨后 v1 尚未生效。
+UPDATE t_rule_version SET effective_from = '2000-01-01 00:00:00' WHERE version_no = 1;
 
 -- 设备离线复位（心跳会重新把它点亮）
 UPDATE t_device SET online = 0, last_heartbeat_at = NULL;

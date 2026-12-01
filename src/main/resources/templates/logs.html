@@ -94,7 +94,7 @@
                 >
                   <a
                     class="page-link"
-                    th:href="@{/admin/logs(page=${logPage.current - 1}, username=${username}, url=${url})}"
+                    th:href="@{/admin/logs(page=${logPage.current - 1}, size=${logPage.size}, username=${username}, url=${url})}"
                     >上一页</a
                   >
                 </li>
@@ -110,7 +110,7 @@
                 >
                   <a
                     class="page-link"
-                    th:href="@{/admin/logs(page=${logPage.current + 1}, username=${username}, url=${url})}"
+                    th:href="@{/admin/logs(page=${logPage.current + 1}, size=${logPage.size}, username=${username}, url=${url})}"
                     >下一页</a
                   >
                 </li>

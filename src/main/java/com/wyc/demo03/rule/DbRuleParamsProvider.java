@@ -39,8 +39,12 @@ public class DbRuleParamsProvider implements RuleParamsProvider {
 
     @Override
     public RuleParams current() {
+        return forVersion(ruleVersionMapper.findCurrent(LocalDateTime.now(clock)));
+    }
+
+    /** 读取已选定版本的参数；没有生效版本时返回默认参数。 */
+    public RuleParams forVersion(RuleVersion version) {
         RuleParams defaults = RuleParams.defaults();
-        RuleVersion version = ruleVersionMapper.findCurrent(LocalDateTime.now(clock));
         if (version == null) {
             return defaults;
         }

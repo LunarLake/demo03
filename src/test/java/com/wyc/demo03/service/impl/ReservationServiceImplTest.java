@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -108,7 +109,8 @@ class ReservationServiceImplTest {
 
         service = new ReservationServiceImpl(attendanceRecordService, meetingRoomService, userService,
                 slotService, checkinCodeService, creditService, engine, schema, properties,
-                auditLogMapper, userMapper, clock, deviceNotifier);
+                auditLogMapper, userMapper, clock, deviceNotifier, mock(com.wyc.demo03.mapper.RoomMaintenanceMapper.class),
+                mock(com.wyc.demo03.service.NotificationService.class));
         ReflectionTestUtils.setField(service, "baseMapper", reservationMapper);
 
         room = new MeetingRoom();
@@ -410,6 +412,24 @@ class ReservationServiceImplTest {
         }
 
         @Test
+        void teacherCannotOverrideAtExactTwoHourCutoff() {
+            LocalDateTime start = T0.plusHours(2);
+            Reservation other = reservationWithStatus(50L, ReservationStatus.APPROVED.code(), start);
+            other.setUserId(8L);
+            when(slotService.findOccupied(anyLong(), anyList()))
+                    .thenReturn(List.of(ReservationSlot.of(50L, 1L, start.toLocalDate(), 8)));
+            when(reservationMapper.findByIds(anyList())).thenReturn(List.of(other));
+            User student = new User();
+            student.setId(8L);
+            student.setRole("STUDENT");
+            when(userService.listByIds(anyList())).thenReturn(List.of(student));
+
+            var result = service.submit(form(start, start.plusHours(1)), 9L, "TEACHER");
+            assertEquals("override_cutoff", result.errorCode());
+            verify(slotService, never()).release(anyLong());
+        }
+
+        @Test
         @DisplayName("覆盖未开始的学生预约：学生转已取消、释放单元、撤销码，教师预约生效")
         void overridesFutureStudentReservation() {
             Reservation other = reservationWithStatus(50L, 1, T0.plusDays(1).withHour(10));
@@ -428,7 +448,7 @@ class ReservationServiceImplTest {
 
             assertTrue(result.accepted());
             assertEquals(ReservationStatus.APPROVED, result.status());
-            verify(reservationMapper).setCancelSource(50L, "TEACHER_OVERRIDE");
+            verify(reservationMapper).recordCancellation(50L, "TEACHER_OVERRIDE", 9L);
             verify(slotService).release(50L);
             verify(checkinCodeService).revoke(50L);
             verify(slotService).occupy(anyLong(), eq(1L), anyList());
@@ -658,7 +678,7 @@ class ReservationServiceImplTest {
 
             assertEquals("success", service.cancel(1L, 7L));
 
-            verify(reservationMapper).setCancelSource(1L, "USER");
+            verify(reservationMapper).recordCancellation(1L, "USER", 7L);
             verify(slotService).release(1L);
             verify(checkinCodeService).revoke(1L);
         }

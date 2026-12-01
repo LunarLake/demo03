@@ -41,10 +41,6 @@ public interface ReservationSlotMapper extends BaseMapper<ReservationSlot> {
     @Select("SELECT * FROM t_reservation_slot WHERE slot_date = #{date} ORDER BY room_id, slot_index")
     List<ReservationSlot> findByDate(@Param("date") LocalDate date);
 
-    /** 某房间某天的占用单元。 */
-    @Select("SELECT * FROM t_reservation_slot WHERE room_id = #{roomId} AND slot_date = #{date} ORDER BY slot_index")
-    List<ReservationSlot> findByRoomAndDate(@Param("roomId") Long roomId, @Param("date") LocalDate date);
-
     /**
      * 某房间某天、指定序号区间内的占用单元（左闭右开）。
      * 用于"我要约这几格，哪些被别人占了"的精确冲突定位。
@@ -65,11 +61,4 @@ public interface ReservationSlotMapper extends BaseMapper<ReservationSlot> {
     /** 预约终止时清除其全部占用（拒绝/取消/超时释放/已结束）。 */
     @Delete("DELETE FROM t_reservation_slot WHERE reservation_id = #{reservationId}")
     int deleteByReservationId(@Param("reservationId") Long reservationId);
-
-    /** 指定单元是否已被有效占用。 */
-    @Select("SELECT COUNT(*) FROM t_reservation_slot "
-            + "WHERE room_id = #{roomId} AND slot_date = #{date} AND slot_index = #{slotIndex}")
-    int countOccupied(@Param("roomId") Long roomId,
-                      @Param("date") LocalDate date,
-                      @Param("slotIndex") int slotIndex);
 }

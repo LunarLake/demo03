@@ -7,6 +7,10 @@ import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.mapper.MeetingRoomMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
+import com.wyc.demo03.mapper.RoomMaintenanceMapper;
+
+import java.time.Clock;
+import java.time.LocalDateTime;
 import com.wyc.demo03.service.MeetingRoomService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -17,6 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class MeetingRoomServiceImpl extends ServiceImpl<MeetingRoomMapper, MeetingRoom> implements MeetingRoomService {
 
     private final ReservationMapper reservationMapper;
+    private final RoomMaintenanceMapper maintenanceMapper;
+    private final Clock clock;
 
     @Override
     public MeetingRoom getByIdForUpdate(Long roomId) {
@@ -59,6 +65,9 @@ public class MeetingRoomServiceImpl extends ServiceImpl<MeetingRoomMapper, Meeti
     public String deleteRoom(Long roomId) {
         if (baseMapper.selectByIdForUpdate(roomId) == null) {
             return "not_found";
+        }
+        if (maintenanceMapper.hasUpcomingForUpdate(roomId, LocalDateTime.now(clock))) {
+            return "has_maintenance";
         }
         LambdaQueryWrapper<Reservation> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(Reservation::getRoomId, roomId)

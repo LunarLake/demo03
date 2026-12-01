@@ -28,12 +28,13 @@ public class RuleConfigController {
         this.ruleConfigService = ruleConfigService;
     }
 
-    @org.springframework.transaction.annotation.Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     @GetMapping("/admin/rules")
     public String page(Model model) {
-        model.addAttribute("params", ruleConfigService.currentParamsView());
-        model.addAttribute("version", ruleConfigService.currentVersion());
-        model.addAttribute("history", ruleConfigService.history());
+        var page = ruleConfigService.pageView();
+        model.addAttribute("params", page.getParams());
+        model.addAttribute("version", page.getEffectiveVersion());
+        model.addAttribute("latestVersion", page.getLatestVersion());
+        model.addAttribute("history", page.getHistory());
         return "rule-config";
     }
 

@@ -68,6 +68,8 @@ public interface ReservationService extends IService<Reservation> {
      */
     SubmitResult submit(Reservation form, Long userId, String role);
 
+    SubmitResult submit(Reservation form, Long userId, String role, boolean overrideConfirmed, String overrideReason);
+
     /**
      * 人工批准一笔待审批申请。
      *
@@ -86,6 +88,10 @@ public interface ReservationService extends IService<Reservation> {
      * @return success / not_owner / invalid_status / already_started / failed
      */
     String cancel(Long reservationId, Long userId);
+
+    void cancelAsAdmin(Long reservationId, Long adminId, String reason);
+
+    Long reserveAppealReplacement(Reservation form, Long beneficiaryId, Long reviewerId);
 
     /**
      * 签到。
@@ -124,6 +130,8 @@ public interface ReservationService extends IService<Reservation> {
     List<Map<String, Object>> findApprovals();
 
     List<Map<String, Object>> findRecentUsedReservations();
+
+    List<Map<String, Object>> findUpcomingManagedReservations();
 
     IPage<Map<String, Object>> findByUserIdWithRoomPage(Page<?> page, Long userId, Integer statusGroup);
 

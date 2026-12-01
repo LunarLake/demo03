@@ -34,6 +34,7 @@ SET NAMES utf8mb4;
 DROP TABLE IF EXISTS t_access_log;
 DROP TABLE IF EXISTS t_device_command;
 DROP TABLE IF EXISTS t_device;
+DROP TABLE IF EXISTS t_notification;
 DROP TABLE IF EXISTS t_appeal;
 DROP TABLE IF EXISTS t_credit_log;
 DROP TABLE IF EXISTS t_credit_account;
@@ -44,6 +45,7 @@ DROP TABLE IF EXISTS t_checkin_code;
 DROP TABLE IF EXISTS t_reservation_slot;
 DROP TABLE IF EXISTS t_attendance_record;
 DROP TABLE IF EXISTS t_reservation;
+DROP TABLE IF EXISTS t_room_maintenance;
 DROP TABLE IF EXISTS t_meeting_room;
 DROP TABLE IF EXISTS t_user;
 DROP TABLE IF EXISTS t_log;
@@ -80,6 +82,16 @@ CREATE TABLE t_meeting_room (
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_general_ci COMMENT = '房间表';
 
+CREATE TABLE t_room_maintenance (
+    id          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    room_id     BIGINT       NOT NULL,
+    start_time  DATETIME     NOT NULL,
+    end_time    DATETIME     NOT NULL,
+    reason      VARCHAR(200) NOT NULL,
+    created_by  BIGINT       NOT NULL,
+    INDEX idx_maintenance_room_time (room_id, start_time, end_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会议室计划维护时段';
+
 -- -------------------------------------------------------------
 -- 3. t_reservation —— 预约表（核心业务表，v2 重定义）
 --
@@ -111,9 +123,10 @@ CREATE TABLE t_reservation (
     purpose          VARCHAR(200) DEFAULT NULL            COMMENT '用途说明（信用分 <70 转人工时必填）',
     decision_reason  VARCHAR(200) DEFAULT NULL            COMMENT '拒绝/取消/释放的原因，展示给申请人',
     rule_version_id  BIGINT       DEFAULT NULL            COMMENT '本次判定所依据的规则版本（t_rule_version.id）',
-    decision_path    VARCHAR(30)  DEFAULT NULL            COMMENT 'AUTO_PASS/REJECTED_BASIC/MANUAL_PENDING/MANUAL_APPROVED/MANUAL_REJECTED/TEACHER_AUTO/APPEAL_REBUILD',
+    decision_path    VARCHAR(30)  DEFAULT NULL            COMMENT 'AUTO_PASS/REJECTED_BASIC/MANUAL_PENDING/MANUAL_APPROVED/MANUAL_REJECTED/TEACHER_AUTO/ADMIN_DIRECT/APPEAL_REBUILD',
     hit_rule_codes   VARCHAR(200) DEFAULT NULL            COMMENT '命中的规则编号，逗号分隔，用于申诉举证',
-    cancel_source    VARCHAR(20)  DEFAULT NULL            COMMENT '取消来源：USER/TEACHER_OVERRIDE/ADMIN',
+    cancel_source    VARCHAR(20)  DEFAULT NULL            COMMENT '取消来源：USER/TEACHER_OVERRIDE/ADMIN_OVERRIDE/ADMIN',
+    cancel_actor_id  BIGINT      DEFAULT NULL            COMMENT '执行取消或覆盖的用户ID',
     approved_by      BIGINT       DEFAULT NULL            COMMENT '人工审核人ID',
     approved_at      DATETIME     DEFAULT NULL            COMMENT '人工审核时刻（用于 24 小时办结考核）',
     reminded_at      DATETIME     DEFAULT NULL            COMMENT '结束前提醒的登记时刻，保证只提醒一次',
@@ -263,6 +276,17 @@ CREATE TABLE t_credit_log (
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_general_ci COMMENT = '信用流水';
 
+CREATE TABLE t_notification (
+    id           BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id      BIGINT       NOT NULL,
+    title        VARCHAR(100) NOT NULL,
+    message      VARCHAR(700) NOT NULL,
+    destination  VARCHAR(150) NOT NULL,
+    created_at   DATETIME     NOT NULL,
+    read_at      DATETIME     DEFAULT NULL,
+    INDEX idx_notification_unread (user_id, read_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='站内业务通知';
+
 -- -------------------------------------------------------------
 -- 11. t_appeal —— 申诉工单（独立于预约状态机，不占房间单元）
 --     uk_user_target 实现文档「7 日内提交一次」。
@@ -272,6 +296,7 @@ CREATE TABLE t_appeal (
     user_id           BIGINT       NOT NULL                COMMENT '提交人',
     target_type       VARCHAR(20)  NOT NULL                COMMENT 'RESERVATION/CREDIT',
     target_id         BIGINT       NOT NULL                COMMENT '预约ID 或 信用流水ID',
+    replacement_reservation_id BIGINT DEFAULT NULL COMMENT '复核安排的替代预约ID',
     reason            VARCHAR(500) NOT NULL                COMMENT '申诉说明',
     evidence          VARCHAR(500) DEFAULT NULL            COMMENT '凭证说明或链接（一期不做文件上传）',
     status            VARCHAR(20)  NOT NULL                COMMENT 'SUBMITTED/UPHELD/REVOKED/PARTIAL',
@@ -318,7 +343,7 @@ CREATE TABLE t_device_command (
     reservation_id BIGINT       DEFAULT NULL            COMMENT '关联预约',
     cmd_type       VARCHAR(20)  NOT NULL                COMMENT 'UNLOCK/DISPLAY/CLEAR/REMIND/BUZZ',
     payload        VARCHAR(500) DEFAULT NULL            COMMENT '指令载荷 JSON',
-    status         VARCHAR(20)  NOT NULL                COMMENT 'PENDING/SENT/ACKED/FAILED/EXPIRED',
+    status         VARCHAR(20)  NOT NULL                COMMENT 'PENDING/SENT/ACKED/FAILED/EXPIRED/SIMULATED',
     issued_at      DATETIME     NOT NULL                COMMENT '下发时刻',
     expires_at     DATETIME     NOT NULL                COMMENT '失效时刻；过期指令设备必须丢弃',
     acked_at       DATETIME     DEFAULT NULL            COMMENT '回执时刻',
@@ -418,9 +443,9 @@ INSERT INTO t_user (username, password, name, role, email) VALUES
 INSERT INTO t_credit_account (user_id, score, updated_at)
 SELECT id, 100, NOW() FROM t_user;
 
--- 规则版本 1：附加规则默认参数（文档 3.2.2）
+-- 规则版本 1：附加规则默认参数（文档 3.2.2），采用固定历史时间以兼容演示时钟回拨
 INSERT INTO t_rule_version (version_no, effective_from, created_by, note)
-VALUES (1, NOW(), NULL, '一期默认参数（可行性报告 3.2.2）');
+VALUES (1, '2000-01-01 00:00:00', NULL, '一期默认参数（可行性报告 3.2.2）');
 
 INSERT INTO t_rule_config (version_id, param_key, param_value)
 SELECT v.id, p.k, p.v

@@ -14,11 +14,15 @@
           基础规则（账号有效、15 分钟对齐、容量、单元不重叠、信用分下限、违规记录）由系统内置且只读，
           这里只能调整附加规则的数值。每次保存都会生成<b>新版本</b>，
           已有预约仍按当时的版本判定，不受影响。
-          <span th:if="${version != null}" class="ms-2 text-muted"
-            >当前生效版本 v<span th:text="${version.versionNo}"></span>（<span
-              th:text="${#temporals.format(version.effectiveFrom, 'yyyy-MM-dd HH:mm')}"
-            ></span>）</span
-          >
+          <div class="mt-2">
+            当前生效版本 <span th:if="${version != null}"
+              th:text="|v${version.versionNo}（${#temporals.format(version.effectiveFrom, 'yyyy-MM-dd HH:mm')}）|"
+            ></span><span th:if="${version == null}">无，表单使用默认参数</span>
+          </div>
+          <div>
+            最新发布版本 <span th:text="${latestVersion == null ? '无' : 'v' + latestVersion.versionNo}"></span>
+            <span class="text-muted">（提交时用来检查是否有新版本）</span>
+          </div>
         </div>
 
         <div class="row g-3">
@@ -30,7 +34,7 @@
               <div class="card-body">
                 <form th:action="@{/admin/rules/publish}" method="post">
                   <input type="hidden" name="_csrf" th:value="${_csrf}" />
-                  <input type="hidden" name="_baseVersion" th:value="${version == null ? 0 : version.versionNo}" />
+                  <input type="hidden" name="_baseVersion" th:value="${latestVersion == null ? 0 : latestVersion.versionNo}" />
                   <div class="row g-3">
                     <div class="col-12 col-md-6" th:each="p : ${params}">
                       <label class="form-label" th:for="${p.key}">

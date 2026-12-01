@@ -5,6 +5,7 @@ import com.wyc.demo03.entity.CreditLog;
 import com.wyc.demo03.mapper.CreditAccountMapper;
 import com.wyc.demo03.mapper.CreditLogMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
+import com.wyc.demo03.mapper.UserMapper;
 import com.wyc.demo03.service.CreditService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,7 @@ public class CreditServiceImpl implements CreditService {
     private final CreditAccountMapper creditAccountMapper;
     private final CreditLogMapper creditLogMapper;
     private final ReservationMapper reservationMapper;
+    private final UserMapper userMapper;
     private final Clock clock;
 
     @Override
@@ -66,7 +68,9 @@ public class CreditServiceImpl implements CreditService {
     @Transactional(rollbackFor = Exception.class)
     public boolean adjust(Long userId, CreditLog.Reason reason, Integer deltaOverride,
                           Long reservationId, Long appealId, String operator, String note) {
-        if (userId == null || reason == null) {
+        // 旧扣分仍可按历史申诉对冲。
+        if (userId == null || reason == null
+                || (reason != CreditLog.Reason.APPEAL_REVOKE && userMapper.isAdministrator(userId))) {
             return false;
         }
         creditAccountMapper.ensureAndLock(userId);

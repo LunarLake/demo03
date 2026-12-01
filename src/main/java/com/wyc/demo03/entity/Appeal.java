@@ -31,6 +31,8 @@ public class Appeal {
     /** 预约 ID 或信用流水 ID */
     private Long targetId;
 
+    private Long replacementReservationId;
+
     private String reason;
 
     /** 凭证说明或链接（一期不做文件上传） */
@@ -75,7 +77,7 @@ public class Appeal {
         UPHELD("维持原判"),
         /** 撤销原判（撤销扣分/纠正记录） */
         REVOKED("申诉成立"),
-        /** 部分成立：纠正记录但维持扣分 */
+        /** 历史工单结论，复核入口已停用。 */
         PARTIAL("部分成立");
 
         private final String label;

@@ -15,16 +15,20 @@ import java.util.Map;
 public interface AppealMapper extends BaseMapper<Appeal> {
 
     /** 某用户已提交的工单（含原预约/扣分摘要）。 */
-    @Select("SELECT a.*, r.start_time, r.end_time, m.room_name AS roomName, u.name AS reviewerName "
+    @Select("SELECT a.*, r.start_time, r.end_time, m.room_name AS roomName, u.name AS reviewerName, "
+            + "rr.start_time AS replacementStart, rr.end_time AS replacementEnd, rm.room_name AS replacementRoom "
             + "FROM t_appeal a "
             + "LEFT JOIN t_reservation r ON a.target_type = 'RESERVATION' AND r.id = a.target_id "
             + "LEFT JOIN t_meeting_room m ON m.id = r.room_id "
             + "LEFT JOIN t_user u ON u.id = a.reviewer_id "
+            + "LEFT JOIN t_reservation rr ON rr.id = a.replacement_reservation_id "
+            + "LEFT JOIN t_meeting_room rm ON rm.id = rr.room_id "
             + "WHERE a.user_id = #{userId} ORDER BY a.created_at DESC")
     List<Map<String, Object>> findByUser(@Param("userId") Long userId);
 
     /** 复核台列表：待复核的按应办结时间升序，超期的排前面。 */
-    @Select("SELECT a.*, u.name AS applicantName, r.start_time, r.end_time, m.room_name AS roomName "
+    @Select("SELECT a.*, u.name AS applicantName, r.start_time, r.end_time, " + ReservationMapper.ROOM_NAME_WITH_FALLBACK + " AS roomName, "
+            + "r.cancel_source AS originalCancelSource "
             + "FROM t_appeal a "
             + "JOIN t_user u ON u.id = a.user_id "
             + "LEFT JOIN t_reservation r ON a.target_type = 'RESERVATION' AND r.id = a.target_id "
@@ -46,6 +50,9 @@ public interface AppealMapper extends BaseMapper<Appeal> {
                           @Param("reviewerId") Long reviewerId,
                           @Param("reviewNote") String reviewNote,
                           @Param("decidedAt") LocalDateTime decidedAt);
+
+    @Update("UPDATE t_appeal SET replacement_reservation_id = #{reservationId} WHERE id = #{appealId}")
+    void recordReplacement(@Param("appealId") Long appealId, @Param("reservationId") Long reservationId);
 
     /** 超过应办结时间仍未处理的数量，用于后台告警。 */
     @Select("SELECT COUNT(*) FROM t_appeal WHERE status = 'SUBMITTED' AND due_at < #{now}")

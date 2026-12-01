@@ -89,8 +89,7 @@ public class DeviceCommandServiceImpl implements DeviceCommandService {
     public CommandOutcome settleDispatch(String msgId, DispatchResult dispatch) {
         switch (dispatch) {
             case ACKED -> ack(msgId, DeviceCommand.Status.ACKED, "OK");
-            case SIMULATED -> deviceCommandMapper.ack(msgId, dispatch.name(), "LOG_SIMULATED",
-                    LocalDateTime.now(clock).withNano(0));
+            case SIMULATED -> ack(msgId, DeviceCommand.Status.SIMULATED, "LOG_SIMULATED");
             case FAILED -> ack(msgId, DeviceCommand.Status.FAILED, "DISPATCH_FAILED");
             case SENT -> { /* 设备回执可能已到达，下方读取实际结果。 */ }
         }

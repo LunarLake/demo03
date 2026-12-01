@@ -5,12 +5,18 @@ import com.wyc.demo03.domain.ReservationStatus;
 import com.wyc.demo03.domain.RuleParams;
 import com.wyc.demo03.entity.Appeal;
 import com.wyc.demo03.entity.CreditLog;
+import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Reservation;
+import com.wyc.demo03.entity.ReservationSlot;
+import com.wyc.demo03.entity.RoomMaintenance;
 import com.wyc.demo03.entity.User;
 import com.wyc.demo03.mapper.AppealMapper;
 import com.wyc.demo03.mapper.CreditAccountMapper;
 import com.wyc.demo03.mapper.CreditLogMapper;
+import com.wyc.demo03.mapper.MeetingRoomMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
+import com.wyc.demo03.mapper.ReservationSlotMapper;
+import com.wyc.demo03.mapper.RoomMaintenanceMapper;
 import com.wyc.demo03.service.AppealService;
 import com.wyc.demo03.service.CreditService;
 import com.wyc.demo03.service.ReservationService;
@@ -26,10 +32,13 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Map;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -53,6 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CreditAndAppealIntegrationTest {
 
     @Autowired private MockMvc mvc;
+    @Autowired private Clock clock;
     @Autowired private ReservationService reservationService;
     @Autowired private CreditService creditService;
     @Autowired private AppealService appealService;
@@ -61,7 +72,9 @@ class CreditAndAppealIntegrationTest {
     @Autowired private ReservationMapper reservationMapper;
     @Autowired private CreditLogMapper creditLogMapper;
     @Autowired private CreditAccountMapper creditAccountMapper;
-    @Autowired private com.wyc.demo03.mapper.ReservationSlotMapper slotMapper;
+    @Autowired private ReservationSlotMapper slotMapper;
+    @Autowired private MeetingRoomMapper roomMapper;
+    @Autowired private RoomMaintenanceMapper maintenanceMapper;
     @Autowired private UserService userService;
 
     private User student;
@@ -172,14 +185,27 @@ class CreditAndAppealIntegrationTest {
         Reservation usedReservation = insertOverdue();
         usedReservation.setReservationStatus(ReservationStatus.FINISHED.code());
         reservationMapper.updateById(usedReservation);
+        MockHttpSession studentSession = browserSession(student);
+        var nextStart = LocalDateTime.now(clock).toLocalDate().plusDays(1).atTime(14, 0);
+        String date = nextStart.toLocalDate().toString();
+        mvc.perform(get("/api/room-board").session(studentSession).param("date", date))
+                .andExpect(jsonPath("$.data.limits.blocked").value(false));
+
         reservationService.markViolation(usedReservation.getId(), adminId, "待核实的违规认定");
         assertEquals(70, score());
         assertEquals(1, reservationMapper.countActiveViolation(student.getId()));
+        mvc.perform(post("/api/reservation/apply").session(studentSession).param("_csrf", "test-token")
+                        .param("roomId", "1").param("attendeeCount", "2")
+                        .param("startTime", nextStart.toString()).param("endTime", nextStart.plusMinutes(30).toString()))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message", containsString("未处理的违规记录")));
+        mvc.perform(get("/api/room-board").session(studentSession).param("date", date))
+                .andExpect(jsonPath("$.data.limits.blocked").value(true))
+                .andExpect(jsonPath("$.data.limits.blockReason", containsString("未处理的违规记录")));
 
         CreditLog deduction = creditLogMapper.selectOne(new LambdaQueryWrapper<CreditLog>()
                 .eq(CreditLog::getUserId, student.getId())
                 .eq(CreditLog::getReasonCode, CreditLog.Reason.VIOLATION.name()));
-        MockHttpSession studentSession = browserSession(student);
         String formPath = "/appeal/new?type=CREDIT&targetId=" + deduction.getId();
         String formLink = formPath.replace("&", "&amp;") + "\"";
         mvc.perform(get("/credit").session(studentSession))
@@ -215,6 +241,8 @@ class CreditAndAppealIntegrationTest {
         assertEquals(90, score(), "只撤销违规扣分，保留未申诉的爽约扣分");
         assertEquals(0, reservationMapper.countActiveViolation(student.getId()));
         assertEquals(1, countLogs(CreditLog.Reason.APPEAL_REVOKE));
+        mvc.perform(get("/api/room-board").session(studentSession).param("date", date))
+                .andExpect(jsonPath("$.data.limits.blocked").value(false));
 
         // ★ 关键：申诉成立只撤销扣分，绝不恢复时段。
         //   时段早就可能被别人订走了，恢复等于制造重叠占用。
@@ -238,6 +266,79 @@ class CreditAndAppealIntegrationTest {
 
         assertThrows(IllegalArgumentException.class, () -> appealService.submit(
                 student.getId(), Appeal.TargetType.CREDIT, deduction.getId(), "第二次", null));
+    }
+
+    @Test
+    @DisplayName("申诉复核可读展示教师覆盖，替代时段排除实际占用、索引冲突与维护")
+    void replacementAvailabilityUsesRealOccupancy() throws Exception {
+        MeetingRoom room = new MeetingRoom();
+        room.setRoomName("复核测试室");
+        room.setCapacity(8);
+        room.setRoomStatus(0);
+        roomMapper.insert(room);
+        var day = LocalDateTime.now(clock).toLocalDate().plusDays(1);
+        Long roomId = room.getId();
+        Reservation original = insertReservation(roomId, day.atTime(9, 0), day.atTime(9, 30), ReservationStatus.CANCELED);
+        original.setCancelSource("TEACHER_OVERRIDE");
+        original.setDecisionReason("被教师的预约覆盖，请重新选择时段");
+        reservationMapper.updateById(original);
+        Appeal appeal = appealService.submit(student.getId(), Appeal.TargetType.RESERVATION,
+                original.getId(), "原房间是我先订的", null);
+        String decision = "教师预约了同一房间的重叠时段，系统取消了这笔预约。";
+
+        Reservation occupying = insertReservation(roomId, day.atTime(9, 5), day.atTime(9, 35), ReservationStatus.APPROVED);
+        slotMapper.insert(ReservationSlot.of(occupying.getId(), roomId, day, 12)); // 11:00 的旧索引
+        insertReservation(roomId, day.atTime(12, 0), day.atTime(12, 30), ReservationStatus.PENDING);
+        RoomMaintenance maintenance = new RoomMaintenance();
+        maintenance.setRoomId(roomId);
+        maintenance.setStartTime(day.atTime(10, 0));
+        maintenance.setEndTime(day.atTime(10, 30));
+        maintenance.setReason("设备检修");
+        maintenance.setCreatedBy(adminId);
+        maintenanceMapper.insert(maintenance);
+
+        MockHttpSession reviewer = browserSession(userService.getById(adminId));
+        mvc.perform(get("/appeal/review").session(reviewer))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString(decision)))
+                .andExpect(content().string(containsString("复核测试室")))
+                .andExpect(content().string(not(containsString(appeal.getOriginalDecision()))));
+
+        String api = "/api/admin/appeal/replacement-availability";
+        var request = get(api).param("appealId", appeal.getId().toString())
+                .param("roomId", roomId.toString()).param("date", day.toString());
+        mvc.perform(request.session(browserSession(student))).andExpect(status().isForbidden());
+        mvc.perform(request.session(reviewer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.windows[0]", contains("08:00", "08:15", "08:30", "08:45", "09:00")))
+                .andExpect(jsonPath("$.data.windows[1]", contains("09:45", "10:00")))
+                .andExpect(jsonPath("$.data.windows[2]", contains("10:30", "10:45", "11:00")))
+                .andExpect(jsonPath("$.data.windows[3][0]").value("11:15"))
+                .andExpect(jsonPath("$.data.windows[3][3]").value("12:00"))
+                .andExpect(jsonPath("$.data.windows[4]").doesNotExist());
+
+        mvc.perform(post("/appeal/decide").session(reviewer).param("_csrf", "test-token")
+                        .param("id", appeal.getId().toString()).param("status", "REVOKED")
+                        .param("note", "已安排其他时段").param("replacementRoomId", roomId.toString())
+                        .param("replacementStart", day + "T09:45").param("replacementEnd", day + "T10:00"))
+                .andExpect(redirectedUrl("/appeal/review"));
+        Appeal decided = appealMapper.selectById(appeal.getId());
+        assertEquals("REVOKED", decided.getStatus());
+        assertNotNull(decided.getReplacementReservationId());
+        assertEquals(1, slotMapper.findByReservationId(decided.getReplacementReservationId()).size());
+    }
+
+    private Reservation insertReservation(Long roomId, LocalDateTime start, LocalDateTime end, ReservationStatus status) {
+        Reservation reservation = new Reservation();
+        reservation.setUserId(student.getId());
+        reservation.setRoomId(roomId);
+        reservation.setStartTime(start);
+        reservation.setEndTime(end);
+        reservation.setAttendeeCount(2);
+        reservation.setReservationStatus(status.code());
+        reservationMapper.insert(reservation);
+        return reservation;
     }
 
     @Test

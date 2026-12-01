@@ -71,6 +71,8 @@ public class Reservation {
     /** 取消来源：USER / TEACHER_OVERRIDE / ADMIN */
     private String cancelSource;
 
+    private Long cancelActorId;
+
     /** 人工审核人 */
     private Long approvedBy;
 

@@ -3,6 +3,11 @@ package com.wyc.demo03.integration;
 import com.wyc.demo03.common.SlotConflictException;
 import com.wyc.demo03.domain.ReservationStatus;
 import com.wyc.demo03.entity.CheckinCode;
+import com.wyc.demo03.entity.Appeal;
+import com.wyc.demo03.service.AppealService;
+import com.wyc.demo03.service.NotificationService;
+import com.wyc.demo03.service.RoomBoardService;
+import com.wyc.demo03.service.RoomMaintenanceService;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.entity.User;
 import com.wyc.demo03.mapper.CheckinCodeMapper;
@@ -55,6 +60,11 @@ class ReservationFlowIntegrationTest {
     private CheckinCodeMapper checkinCodeMapper;
     @Autowired
     private UserService userService;
+
+    @Autowired private AppealService appealService;
+    @Autowired private NotificationService notifications;
+    @Autowired private RoomMaintenanceService maintenance;
+    @Autowired private RoomBoardService board;
 
     private User student;
     private User teacher;
@@ -203,8 +213,63 @@ class ReservationFlowIntegrationTest {
         Reservation canceled = reservationMapper.selectById(studentResult.reservationId());
         assertEquals(ReservationStatus.CANCELED.code(), canceled.getReservationStatus());
         assertEquals("TEACHER_OVERRIDE", canceled.getCancelSource());
+        assertEquals(teacher.getId(), canceled.getCancelActorId());
+        assertTrue(notifications.unread(student.getId()).stream()
+                .anyMatch(n -> n.title().equals("预约已被教师覆盖")));
         assertEquals(0, slotMapper.findByReservationId(studentResult.reservationId()).size());
         assertEquals(4, slotMapper.findByReservationId(teacherResult.reservationId()).size());
+    }
+
+    @Test
+    void adminOverrideRequiresConfirmationAndAllowsAppealWithReplacement() {
+        var original = reservationService.submit(form(3), teacher.getId(), "TEACHER");
+        assertTrue(original.approvedImmediately());
+
+        var unconfirmed = reservationService.submit(form(3), adminId, "ADMIN");
+        assertEquals("override_confirmation_required", unconfirmed.errorCode());
+        assertNull(checkinCodeMapper.findByReservationId(original.reservationId()).getRevokedAt());
+
+        var replacementByAdmin = reservationService.submit(form(3), adminId, "ADMIN", true, "校级活动用房");
+        assertTrue(replacementByAdmin.approvedImmediately());
+        var canceled = reservationMapper.selectById(original.reservationId());
+        assertEquals("ADMIN_OVERRIDE", canceled.getCancelSource());
+        assertEquals(adminId, canceled.getCancelActorId());
+        assertNotNull(checkinCodeMapper.findByReservationId(original.reservationId()).getRevokedAt());
+        assertTrue(slotMapper.findByReservationId(original.reservationId()).isEmpty());
+        assertEquals(4, slotMapper.findByReservationId(replacementByAdmin.reservationId()).size());
+
+        Appeal appeal = appealService.submit(teacher.getId(), Appeal.TargetType.RESERVATION,
+                original.reservationId(), "原预约需用于教学", null);
+        assertThrows(IllegalStateException.class,
+                () -> appealService.decide(appeal.getId(), adminId, Appeal.Status.UPHELD, "维持"));
+        Long reviewer = userService.lambdaQuery().eq(User::getUsername, "admin02").one().getId();
+        Appeal decided = appealService.decide(appeal.getId(), reviewer, Appeal.Status.REVOKED,
+                "已协调后一时段", new AppealService.Replacement(1L, slotStart.plusHours(1), slotStart.plusHours(2)));
+        Reservation recovered = reservationMapper.selectById(decided.getReplacementReservationId());
+        assertEquals(teacher.getId(), recovered.getUserId());
+        assertEquals(ReservationStatus.APPROVED, recovered.statusOrNull());
+        assertEquals(4, slotMapper.findByReservationId(recovered.getId()).size());
+        assertEquals(ReservationStatus.CANCELED, reservationMapper.selectById(canceled.getId()).statusOrNull());
+        assertTrue(notifications.unread(teacher.getId()).stream()
+                .anyMatch(n -> n.message().contains("已安排替代预约")));
+    }
+
+    @Test
+    void maintenanceListsConflictsThenBlocksOnlyOverlappingSlots() {
+        var pending = reservationService.submit(form(5), student.getId(), "STUDENT");
+        assertEquals(ReservationStatus.PENDING, pending.status());
+        assertEquals(List.of(pending.reservationId()), maintenance.schedule(1L, slotStart, slotStart.plusHours(1),
+                "定期检修", adminId).stream().map(Reservation::getId).toList());
+        assertEquals("success", reservationService.cancel(pending.reservationId(), student.getId()));
+        assertTrue(maintenance.schedule(1L, slotStart, slotStart.plusHours(1), "定期检修", adminId).isEmpty());
+        assertEquals("room_maintenance", reservationService.submit(form(3), adminId, "ADMIN").errorCode());
+        var room = board.build(slotStart.toLocalDate(), adminId, "ADMIN").rooms().stream()
+                .filter(row -> row.roomId().equals(1L)).findFirst().orElseThrow();
+        assertEquals(4, room.slots().stream().filter(slot -> slot.state().equals("CLOSED")).count());
+        Reservation adjacent = form(3);
+        adjacent.setStartTime(slotStart.plusHours(1));
+        adjacent.setEndTime(slotStart.plusHours(2));
+        assertTrue(reservationService.submit(adjacent, adminId, "ADMIN").approvedImmediately());
     }
 
     @Test

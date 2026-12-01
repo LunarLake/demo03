@@ -124,7 +124,7 @@
                     <span
                       th:if="${r['reservation_status'] == 3}"
                       class="badge bg-secondary"
-                      th:text="${r['cancel_source'] == 'TEACHER_OVERRIDE'} ? '已被教师覆盖' : '已取消'"
+                      th:text="${r['cancel_source'] == 'TEACHER_OVERRIDE' ? '已被教师覆盖' : (r['cancel_source'] == 'ADMIN_OVERRIDE' ? '已被管理员覆盖' : '已取消')}"
                       >已取消</span
                     >
                     <span
@@ -177,13 +177,13 @@
                       </button>
                     </form>
                     <a
-                      th:if="${r['reservation_status'] == 2 or r['reservation_status'] == 3 or r['reservation_status'] == 5}"
+                      th:if="${session.role != 'ADMIN' and (r['reservation_status'] == 2 or (r['reservation_status'] == 3 and r['cancel_source'] != 'USER') or r['reservation_status'] == 5)}"
                       th:href="@{/appeal/new(type='RESERVATION', targetId=${r.id})}"
                       class="btn btn-sm btn-outline-secondary"
                     >
                       申诉预约处理
                     </a>
-                    <a th:if="${r['reservation_status'] == 5}"
+                    <a th:if="${session.role != 'ADMIN' and r['reservation_status'] == 5}"
                        th:href="@{/credit#credit-ledger}"
                        class="btn btn-sm btn-outline-secondary">
                       前往信用流水申诉扣分
@@ -221,7 +221,7 @@
                 >
                   <a
                     class="page-link"
-                    th:href="@{/my-reservations(page=${reservationPage.current - 1}, status=${status})}"
+                    th:href="@{/my-reservations(page=${reservationPage.current - 1}, size=${reservationPage.size}, status=${status})}"
                     >上一页</a
                   >
                 </li>
@@ -237,7 +237,7 @@
                 >
                   <a
                     class="page-link"
-                    th:href="@{/my-reservations(page=${reservationPage.current + 1}, status=${status})}"
+                    th:href="@{/my-reservations(page=${reservationPage.current + 1}, size=${reservationPage.size}, status=${status})}"
                     >下一页</a
                   >
                 </li>

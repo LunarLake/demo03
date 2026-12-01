@@ -3,7 +3,7 @@
  * -------------------------------------------------------------
  * 交互（v2，2026-11-27 点按手感优化）：
  *   - 鼠标/触控板：按住拖动直接框选；拖选区两端把手可单独调整起止
- *   - 触摸屏：保留「点两次」，并配合底部 ±15 分钟微调
+ *   - 触摸屏：保留「点两次」，并配合底部按格微调
  *     （触摸设备不启用拖动，否则会和排期板自身的横向滚动打架）
  *   - 键盘：格子是 button，Tab 聚焦后 Enter/Space 等价于点击
  *
@@ -22,7 +22,12 @@
   const btnClear = document.getElementById('btnClear');
   const attendeeInput = document.getElementById('attendeeCount');
   const purposeInput = document.getElementById('purpose');
+  const overrideFields = document.getElementById('overrideFields');
+  const overrideReason = document.getElementById('overrideReason');
+  const overrideConfirmed = document.getElementById('overrideConfirmed');
+  let overrideSelection = null;
   const errorBox = document.getElementById('boardError');
+  const warningBox = document.getElementById('boardWarning');
   const toastEl = document.getElementById('toast');
   const toastText = document.getElementById('toastText');
   const selAdjust = document.getElementById('selAdjust');
@@ -62,6 +67,9 @@
   // ---------------------------------------------------------------
   function render() {
     if (!board) return;
+    warningBox.textContent = board.warning || '';
+    warningBox.classList.toggle('d-none', !board.warning);
+
     // 列数来自后端 SlotSchema，避免 CSS 里硬编码 56 与实际配置脱节
     grid.style.setProperty('--slot-count', String(board.slotsPerDay));
     grid.innerHTML = '';
@@ -73,12 +81,18 @@
     corner.textContent = '房间';
     grid.appendChild(corner);
 
+    const hourMarks = new Set(board.hourMarks);
     for (let i = 0; i < board.slotsPerDay; i++) {
       const cell = document.createElement('div');
       cell.className = 'board-head-cell';
-      if (i % 4 === 0) {
-        const mark = board.hourMarks[i / 4];
-        cell.textContent = mark || '';
+      const time = timeAt(i);
+      if (hourMarks.has(time)) cell.textContent = time;
+      if (i === board.slotsPerDay - 1) {
+        cell.classList.add('position-relative');
+        const endMark = document.createElement('span');
+        endMark.className = 'position-absolute top-0 end-0';
+        endMark.textContent = board.closeTime;
+        cell.appendChild(endMark);
       }
       grid.appendChild(cell);
     }
@@ -202,6 +216,7 @@
   // 前端只做「提示」不做「判定」，提交仍以服务端结果为准。
   function syncGuards() {
     if (!board || !selection || awaitingEnd) {
+      syncOverrideFields(null);
       renderHint(null);
       return;
     }
@@ -232,14 +247,13 @@
       blockers.push('信用分 ' + limits.creditScore + ' 分，提交前需填写用途说明');
     }
 
-    // 教师覆盖他人预约时给出明确警示：提交会取消对方，不能悄悄发生
-    if (room) {
-      for (let i = from; i <= to; i++) {
-        const s = room.slots[i];
-        if (s && s.hint && s.hint.indexOf('覆盖') >= 0) {
-          notices.push(s.hint);
-          break;
-        }
+    const occupied = room && room.slots.slice(from, to + 1)
+      .find(slot => slot.state === 'OCCUPIED' && slot.actionable);
+    syncOverrideFields(occupied ? [board.date, selection.roomId, from, to].join(':') : null);
+    if (occupied) {
+      notices.push(occupied.hint);
+      if (overrideFields && (!overrideReason.value.trim() || !overrideConfirmed.checked)) {
+        blockers.push('请填写覆盖原因并确认取消原预约');
       }
     }
 
@@ -258,6 +272,16 @@
     renderHint({ blockers: blockers, notices: notices });
 
     btnSubmit.disabled = submitting || blockers.length > 0 || !!drag || !!edgeDrag;
+  }
+
+  function syncOverrideFields(selectionKey) {
+    if (!overrideFields) return;
+    if (overrideSelection !== selectionKey) {
+      overrideReason.value = '';
+      overrideConfirmed.checked = false;
+      overrideSelection = selectionKey;
+    }
+    overrideFields.classList.toggle('d-none', !selectionKey);
   }
 
   function renderHint(guard) {
@@ -531,6 +555,10 @@
   // 人数/用途变化后立刻重算提示，不必等提交
   attendeeInput.addEventListener('input', syncGuards);
   purposeInput.addEventListener('input', syncGuards);
+  if (overrideFields) {
+    overrideReason.addEventListener('input', syncGuards);
+    overrideConfirmed.addEventListener('change', syncGuards);
+  }
 
   btnClear.addEventListener('click', function () {
     selection = null;
@@ -549,6 +577,10 @@
     body.set('endTime', isoAt(to + 1));
     body.set('attendeeCount', attendeeInput.value || '1');
     if (purposeInput.value.trim()) body.set('purpose', purposeInput.value.trim());
+    if (overrideSelection && overrideConfirmed.checked) {
+      body.set('overrideConfirmed', 'true');
+      body.set('overrideReason', overrideReason.value.trim());
+    }
 
     submitting = true;
     btnSubmit.disabled = true;

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+  <head><th:block th:replace="~{fragments/common-head :: head('计划维护')}"></th:block></head>
+  <body class="d-flex">
+    <th:block th:replace="~{fragments/sidebar :: sidebar}"></th:block>
+    <main class="content-area flex-grow-1">
+      <th:block th:replace="~{fragments/header :: header('计划维护')}"></th:block>
+      <section class="container-fluid p-3 p-md-4">
+        <div th:replace="~{fragments/ui :: alert}"></div>
+        <a th:href="@{/rooms}" class="btn btn-outline-secondary btn-sm mb-3">返回会议室</a>
+        <div class="card summary-card mb-3">
+          <div class="card-body">
+            <h2 class="h5">安排维护</h2>
+            <form th:action="@{/admin/room-maintenance}" method="post" class="row g-3 align-items-end">
+              <input type="hidden" name="_csrf" th:value="${_csrf}" />
+              <div class="col-md-4 col-xl-2">
+                <label class="form-label" for="roomId">会议室</label>
+                <select id="roomId" name="roomId" class="form-select" required>
+                  <option th:each="room : ${rooms}" th:value="${room.id}" th:text="${room.roomName}"></option>
+                </select>
+              </div>
+              <div class="col-md-4 col-xl-3">
+                <label class="form-label" for="startTime">维护开始</label>
+                <input id="startTime" name="startTime" type="datetime-local" class="form-control" required />
+              </div>
+              <div class="col-md-4 col-xl-3">
+                <label class="form-label" for="endTime">维护结束</label>
+                <input id="endTime" name="endTime" type="datetime-local" class="form-control" required />
+              </div>
+              <div class="col-9 col-xl-3">
+                <label class="form-label" for="reason">维护原因</label>
+                <input id="reason" name="reason" class="form-control" maxlength="200" required />
+              </div>
+              <div class="col-3 col-xl-1"><button class="btn btn-primary" type="submit">保存</button></div>
+            </form>
+          </div>
+        </div>
+        <div class="card summary-card mb-3" th:if="${conflicts != null and !#lists.isEmpty(conflicts)}">
+          <div class="card-body">
+            <h2 class="h5">冲突预约</h2>
+            <ul class="mb-0">
+              <li th:each="r : ${conflicts}">
+                <a th:href="@{/reservation/detail/{id}(id=${r.id})}" th:text="|预约 #${r.id}|"></a>
+                <span th:text="|${#temporals.format(r.startTime, 'MM-dd HH:mm')} 至 ${#temporals.format(r.endTime, 'MM-dd HH:mm')} · ${r.statusOrNull().label()}|"></span>
+                <a th:if="${r.reservationStatus == 0}" th:href="@{/reservation/approve-list}">前往审批</a>
+              </li>
+            </ul>
+          </div>
+        </div>
+        <div class="card summary-card">
+          <div class="card-header bg-white border-0"><h2 class="h5 mb-0">进行中及待开始</h2></div>
+          <div class="table-responsive">
+            <table class="table mb-0 align-middle">
+              <thead><tr><th>房间</th><th>开始</th><th>结束</th><th>原因</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr th:each="w : ${maintenanceWindows}">
+                  <td th:text="${w.roomName}"></td>
+                  <td class="text-nowrap" th:text="${#temporals.format(w['start_time'], 'yyyy-MM-dd HH:mm')}"></td>
+                  <td class="text-nowrap" th:text="${#temporals.format(w['end_time'], 'yyyy-MM-dd HH:mm')}"></td>
+                  <td th:text="${w.reason}"></td>
+                  <td>
+                    <form th:action="@{/admin/room-maintenance/remove}" method="post" data-confirm="确定移除这个维护时段？">
+                      <input type="hidden" name="_csrf" th:value="${_csrf}" />
+                      <input type="hidden" name="id" th:value="${w.id}" />
+                      <button class="btn btn-outline-danger btn-sm" type="submit">移除</button>
+                    </form>
+                  </td>
+                </tr>
+                <tr th:if="${#lists.isEmpty(maintenanceWindows)}"><td colspan="5" class="ui-empty-cell">暂无维护安排</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+    <th:block th:replace="~{fragments/common-scripts :: scripts}"></th:block>
+  </body>
+</html>

@@ -2,6 +2,7 @@ package com.wyc.demo03.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wyc.demo03.common.ApiResponse;
+import com.wyc.demo03.common.Pagination;
 import com.wyc.demo03.entity.Log;
 import com.wyc.demo03.service.AttendanceRecordService;
 import com.wyc.demo03.service.LogService;
@@ -67,7 +68,7 @@ public class LogController {
                 .like(org.springframework.util.StringUtils.hasText(username), Log::getUsername, username)
                 .like(org.springframework.util.StringUtils.hasText(url), Log::getUrl, url)
                 .orderByDesc(Log::getTimestamp)
-                .page(new Page<>(page, size));
+                .page(Pagination.bounded(page, size));
         model.addAttribute("logPage", result);
         // 回显筛选条件
         model.addAttribute("username", username);

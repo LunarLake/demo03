@@ -1,5 +1,7 @@
 package com.wyc.demo03.integration;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.wyc.demo03.common.LogInterceptor;
 import com.wyc.demo03.entity.User;
 import com.wyc.demo03.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,14 +10,28 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.view;
 
@@ -35,6 +51,8 @@ class WebPagesSmokeTest {
 
     @Autowired private MockMvc mvc;
     @Autowired private UserService userService;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private Clock clock;
     @Autowired private com.wyc.demo03.service.ReservationService reservationService;
 
     private MockHttpSession studentSession;
@@ -70,6 +88,100 @@ class WebPagesSmokeTest {
     }
 
     @Test
+    void fontResourcesArePublicAndSkipAccessLogging() throws Exception {
+        for (String extension : new String[]{"woff", "woff2"}) {
+            String path = "/vendor/bootstrap-icons/fonts/bootstrap-icons." + extension;
+            mvc.perform(get(path))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(org.hamcrest.Matchers.not(containsString("<html"))));
+            mvc.perform(get(path).session(studentSession))
+                    .andExpect(status().isOk())
+                    .andExpect(result -> assertFalse(Arrays.stream(result.getInterceptors())
+                            .anyMatch(LogInterceptor.class::isInstance)));
+        }
+    }
+
+    @Test
+    void captchaIsAnUncachedPng() throws Exception {
+        mvc.perform(get("/verityImg"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/png"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(result -> {
+                    byte[] image = result.getResponse().getContentAsByteArray();
+                    assertTrue(image.length > 8);
+                    assertEquals("89504e470d0a1a0a", java.util.HexFormat.of().formatHex(image, 0, 8));
+                });
+    }
+
+    @Test
+    void logoutRequiresPostWithTheSessionToken() throws Exception {
+        studentSession.setAttribute("_csrf", "logout-test-token");
+        mvc.perform(get("/rooms").session(studentSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("action=\"/logout\" method=\"post\"")))
+                .andExpect(content().string(containsString("name=\"_csrf\" value=\"logout-test-token\"")));
+        mvc.perform(get("/logout").session(studentSession));
+        assertFalse(studentSession.isInvalid());
+        mvc.perform(post("/logout").session(studentSession)).andExpect(redirectedUrl("/"));
+        mvc.perform(post("/logout").session(studentSession).param("_csrf", "wrong"))
+                .andExpect(redirectedUrl("/"));
+        assertFalse(studentSession.isInvalid());
+        mvc.perform(post("/logout").session(studentSession).param("_csrf", "logout-test-token"))
+                .andExpect(redirectedUrl("/login"));
+        assertTrue(studentSession.isInvalid());
+    }
+
+    @Test
+    void listQueriesBoundPageSizesAndKeepTheirFilters() throws Exception {
+        Long studentId = (Long) studentSession.getAttribute("Id");
+        String logUser = "page-" + UUID.randomUUID();
+        LocalDateTime start = LocalDateTime.now(clock).plusDays(2).withNano(0);
+        for (int index = 0; index < 105; index++) {
+            insertReservation(studentId, 3, start.plusMinutes(index));
+            jdbc.update("INSERT INTO t_log(username, url, `timestamp`) VALUES (?, ?, ?)", logUser, "/selected", start);
+        }
+        insertReservation(studentId, 0, start);
+        insertReservation((Long) adminSession.getAttribute("Id"), 3, start);
+        jdbc.update("INSERT INTO t_log(username, url, `timestamp`) VALUES (?, ?, ?)", logUser, "/other", start);
+        jdbc.update("INSERT INTO t_log(username, url, `timestamp`) VALUES (?, ?, ?)", "other", "/selected", start);
+        mvc.perform(get("/admin/logs").session(studentSession)).andExpect(redirectedUrl("/"));
+
+        var mine = get("/my-reservations").session(studentSession).param("status", "2");
+        var logs = get("/admin/logs").session(adminSession).param("username", logUser).param("url", "/selected");
+        assertPage(mvc.perform(mine).andExpect(status().isOk()).andReturn().getModelAndView().getModel(),
+                "reservationPage", 10);
+        assertPage(mvc.perform(logs).andExpect(status().isOk()).andReturn().getModelAndView().getModel(),
+                "logPage", 20);
+        for (int size : new int[]{-1, 0, 1, 100, Integer.MAX_VALUE}) {
+            int expected = Math.max(1, Math.min(size, 100));
+            var mineResult = mvc.perform(get("/my-reservations").session(studentSession).param("status", "2")
+                            .param("page", "0").param("size", String.valueOf(size)))
+                    .andExpect(status().isOk()).andExpect(content().string(containsString("size=" + expected + "&amp;status=2")))
+                    .andReturn();
+            var logResult = mvc.perform(get("/admin/logs").session(adminSession).param("username", logUser)
+                            .param("url", "/selected").param("page", "-2").param("size", String.valueOf(size)))
+                    .andExpect(status().isOk()).andExpect(content().string(containsString("size=" + expected + "&amp;username=" + logUser)))
+                    .andReturn();
+            assertPage(Objects.requireNonNull(mineResult.getModelAndView()).getModel(), "reservationPage", expected);
+            assertPage(Objects.requireNonNull(logResult.getModelAndView()).getModel(), "logPage", expected);
+        }
+    }
+
+    private void insertReservation(Long userId, int status, LocalDateTime start) {
+        jdbc.update("INSERT INTO t_reservation(room_id, user_id, start_time, end_time, reservation_status) VALUES (1, ?, ?, ?, ?)",
+                userId, start, start.plusMinutes(30), status);
+    }
+
+    private static void assertPage(Map<String, Object> model, String name, int expectedSize) {
+        IPage<?> page = (IPage<?>) model.get(name);
+        assertEquals(1, page.getCurrent());
+        assertEquals(expectedSize, page.getSize());
+        assertEquals(expectedSize, page.getRecords().size());
+        assertEquals(105, page.getTotal());
+    }
+
+    @Test
     @DisplayName("学生端主要页面都能渲染")
     void studentPagesRender() throws Exception {
         String[] pages = {"/", "/rooms", "/reservation/board", "/my-reservations", "/credit", "/appeal", "/profile"};
@@ -77,6 +189,53 @@ class WebPagesSmokeTest {
             mvc.perform(get(page).session(studentSession))
                     .andExpect(status().isOk());
         }
+    }
+
+    @Test
+    void adminPersonalPagesAndStudentAdminOperationsAreBlocked() throws Exception {
+        mvc.perform(get("/credit").session(adminSession)).andExpect(status().isForbidden());
+        mvc.perform(get("/appeal").session(adminSession)).andExpect(status().isForbidden());
+        mvc.perform(get("/appeal/new").session(adminSession).param("targetId", "1"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/admin/room-maintenance").session(studentSession)).andExpect(redirectedUrl("/"));
+        mvc.perform(post("/reservation/admin-cancel").session(studentSession)
+                        .param("_csrf", (String) studentSession.getAttribute("_csrf"))
+                        .param("id", "1").param("reason", "尝试管理取消"))
+                .andExpect(redirectedUrl("/"));
+    }
+
+    @Test
+    void managedCancelSendsNotificationOnlyOwnerCanMarkRead() throws Exception {
+        LocalDateTime start = LocalDateTime.now(clock).toLocalDate().plusDays(4).atTime(14, 0);
+        var form = new com.wyc.demo03.entity.Reservation();
+        form.setRoomId(1L);
+        form.setStartTime(start);
+        form.setEndTime(start.plusMinutes(30));
+        form.setAttendeeCount(2);
+        var reservation = reservationService.submit(form, (Long) studentSession.getAttribute("Id"), "STUDENT");
+        assertTrue(reservation.approvedImmediately());
+        mvc.perform(get("/reservation/detail/" + reservation.reservationId()).session(adminSession))
+                .andExpect(status().isOk()).andExpect(content().string(containsString("管理取消")));
+        mvc.perform(post("/reservation/admin-cancel").session(adminSession)
+                        .param("_csrf", (String) adminSession.getAttribute("_csrf"))
+                        .param("id", reservation.reservationId().toString()).param("reason", "临时闭馆"))
+                .andExpect(redirectedUrl("/reservation/detail/" + reservation.reservationId()));
+        mvc.perform(get("/my-reservations").session(studentSession))
+                .andExpect(status().isOk()).andExpect(content().string(containsString("notificationModal")));
+        String noticeId = jdbc.queryForObject("SELECT id FROM t_notification WHERE user_id = ? AND message LIKE '%临时闭馆%'",
+                Long.class, studentSession.getAttribute("Id")).toString();
+        mvc.perform(get("/api/notifications/unread").session(studentSession))
+                .andExpect(jsonPath("$.data[0].title").value("预约已被管理员取消"));
+        mvc.perform(post("/api/notifications/read").session(adminSession)
+                        .param("_csrf", (String) adminSession.getAttribute("_csrf")).param("ids", noticeId))
+                .andExpect(jsonPath("$.success").value(true));
+        mvc.perform(get("/api/notifications/unread").session(studentSession))
+                .andExpect(jsonPath("$.data[0].id").isNumber());
+        mvc.perform(post("/api/notifications/read").session(studentSession)
+                        .param("_csrf", (String) studentSession.getAttribute("_csrf")).param("ids", noticeId))
+                .andExpect(jsonPath("$.success").value(true));
+        mvc.perform(get("/api/notifications/unread").session(studentSession))
+                .andExpect(jsonPath("$.data").isEmpty());
     }
 
     @Test
@@ -92,7 +251,7 @@ class WebPagesSmokeTest {
     @DisplayName("管理端页面都能渲染")
     void adminPagesRender() throws Exception {
         String[] pages = {"/reservation/approve-list", "/appeal/review", "/admin/rules",
-                "/admin/devices", "/admin/logs"};
+                "/admin/devices", "/admin/logs", "/admin/room-maintenance"};
         for (String page : pages) {
             mvc.perform(get(page).session(adminSession))
                     .andExpect(status().isOk());

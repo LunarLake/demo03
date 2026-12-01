@@ -7,6 +7,7 @@ import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.entity.ReservationSlot;
 import com.wyc.demo03.mapper.MeetingRoomMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
+import com.wyc.demo03.mapper.RoomMaintenanceMapper;
 import com.wyc.demo03.mapper.ReservationSlotMapper;
 import com.wyc.demo03.rule.RuleParamsProvider;
 import com.wyc.demo03.support.MutableClock;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -24,8 +26,10 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -58,8 +62,7 @@ class RoomBoardServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new RoomBoardService(meetingRoomMapper, reservationMapper,
-                reservationSlotMapper, schema, clock, RuleParamsProvider.defaults(), creditService, userMapper);
+        service = serviceWithSchema(schema);
 
         roomA = new MeetingRoom();
         roomA.setId(1L);
@@ -76,6 +79,11 @@ class RoomBoardServiceTest {
         lenient().when(meetingRoomMapper.selectList(any())).thenReturn(List.of(roomA, roomB));
         lenient().when(reservationSlotMapper.findByDate(any())).thenReturn(List.of());
         lenient().when(reservationMapper.findActiveOnDate(any(), any())).thenReturn(List.of());
+    }
+
+    private RoomBoardService serviceWithSchema(SlotSchema slotSchema) {
+        return new RoomBoardService(meetingRoomMapper, reservationMapper,
+                reservationSlotMapper, slotSchema, clock, RuleParamsProvider.defaults(), creditService, userMapper, mock(RoomMaintenanceMapper.class));
     }
 
     private Reservation reservation(long id, long userId, int status,
@@ -157,6 +165,65 @@ class RoomBoardServiceTest {
         assertEquals("08:00", board.hourMarks().get(0));
         assertEquals("22:00", board.hourMarks().get(14));
         assertEquals("08:15", slotAt(board, 0, 1).label());
+        assertNull(board.warning());
+    }
+
+    @Test
+    @DisplayName("23:45 关门的排期有限返回，最后一个刻度是关门时刻")
+    void lateClosingHourMarksDoNotWrap() {
+        RoomBoardService lateBoard = serviceWithSchema(SlotSchema.of(8 * 60, 23 * 60 + 45, 15, 1, 16, 7));
+
+        RoomBoardService.Board board = assertTimeoutPreemptively(Duration.ofSeconds(2),
+                () -> lateBoard.build(TODAY.plusDays(1), ME));
+
+        assertEquals(63, board.slotsPerDay());
+        assertEquals(17, board.hourMarks().size());
+        assertEquals(List.of("22:00", "23:00", "23:45"), board.hourMarks().subList(14, 17));
+        assertEquals("23:30", slotAt(board, 0, 62).label());
+    }
+
+    @Test
+    @DisplayName("非整点开放且单元为 45 分钟时，标题刻度仍落在实际格子上")
+    void hourMarksFollowActualGridBoundaries() {
+        RoomBoardService customBoard = serviceWithSchema(SlotSchema.of(8 * 60 + 15, 12 * 60, 45, 1, 16, 7));
+
+        RoomBoardService.Board board = customBoard.build(TODAY.plusDays(1), ME);
+
+        assertEquals(List.of("08:15", "09:45", "10:30", "11:15", "12:00"), board.hourMarks());
+        assertEquals(List.of("08:15", "09:00", "09:45", "10:30", "11:15"),
+                board.rooms().get(0).slots().stream().map(RoomBoardService.Slot::label).toList());
+    }
+
+    @Test
+    @DisplayName("旧待审无法映射到新网格时提示并保留当天其他时段")
+    void incompatiblePendingTimesDoNotBreakTheBoard() {
+        LocalDate day = TODAY.plusDays(1);
+        RoomBoardService customBoard = serviceWithSchema(SlotSchema.of(8 * 60, 22 * 60, 30, 1, 16, 7));
+        roomB.setRoomStatus(0);
+        int pending = ReservationStatus.PENDING.code();
+        Reservation oldPending = reservation(301L, ME, pending, day.atTime(8, 15), day.atTime(8, 45));
+        when(reservationMapper.findActiveOnDate(any(), any())).thenReturn(List.of(
+                oldPending,
+                reservation(302L, ME, pending, day.atTime(8, 30), day.atTime(9, 15)),
+                reservation(303L, ME, pending, day.atTime(7, 30), day.atTime(8, 0)),
+                reservation(304L, ME, pending, day.atTime(21, 30), day.atTime(22, 30)),
+                reservation(305L, ME, pending, day.atTime(9, 30), day.atTime(9, 45)),
+                reservation(306L, ME, pending, day.atTime(10, 0), day.atTime(11, 0))));
+
+        RoomBoardService.Board board = customBoard.build(day, ME);
+
+        assertTrue(board.warning().contains("5 笔待审申请的时间与当前排期设置不一致"));
+        assertEquals("FREE", slotAt(board, 0, 0).state());
+        assertEquals("FREE", slotAt(board, 0, 1).state());
+        assertEquals("FREE", slotAt(board, 0, 27).state());
+        assertEquals("MINE_PENDING", slotAt(board, 0, 4).state());
+        assertEquals("MINE_PENDING", slotAt(board, 0, 5).state());
+        assertTrue(slotAt(board, 1, 0).actionable());
+        assertEquals(day.atTime(8, 15), oldPending.getStartTime());
+        assertEquals(day.atTime(8, 45), oldPending.getEndTime());
+        assertEquals(pending, oldPending.getReservationStatus());
+        assertEquals("09:00", board.hourMarks().get(1));
+        assertEquals(board.hourMarks().get(1), slotAt(board, 0, 2).label());
     }
 
     @Test
@@ -174,6 +241,19 @@ class RoomBoardServiceTest {
         assertFalse(high.limits().blocked());
         assertFalse(high.limits().requirePurpose(), "信用高于中间档不强制用途");
         assertEquals(Integer.valueOf(95), high.limits().creditScore());
+    }
+
+    @Test
+    void activeViolationBlocksStudentsAndLeavesPrivilegedRolesOnDirectBooking() {
+        when(creditService.scoreOf(ME)).thenReturn(95);
+        when(reservationMapper.countActiveViolation(ME)).thenReturn(1);
+        LocalDate tomorrow = TODAY.plusDays(1);
+
+        var limits = service.build(tomorrow, ME, "STUDENT").limits();
+        assertTrue(limits.blocked());
+        assertTrue(limits.blockReason().contains("未处理的违规记录"));
+        assertNull(service.build(tomorrow, ME, "TEACHER").limits());
+        assertNull(service.build(tomorrow, ME, "ADMIN").limits());
     }
 
     @Test
@@ -246,7 +326,7 @@ class RoomBoardServiceTest {
     void startedSlotIsNotActionable() {
         MutableClock late = MutableClock.at(TODAY.atTime(10, 1));
         RoomBoardService lateService = new RoomBoardService(meetingRoomMapper, reservationMapper,
-                reservationSlotMapper, schema, late, RuleParamsProvider.defaults(), creditService, userMapper);
+                reservationSlotMapper, schema, late, RuleParamsProvider.defaults(), creditService, userMapper, mock(RoomMaintenanceMapper.class));
 
         RoomBoardService.Board board = lateService.build(TODAY, ME);
 
@@ -263,7 +343,7 @@ class RoomBoardServiceTest {
     void exactStartIsStillActionable() {
         MutableClock exact = MutableClock.at(TODAY.atTime(10, 0));
         RoomBoardService exactService = new RoomBoardService(meetingRoomMapper, reservationMapper,
-                reservationSlotMapper, schema, exact, RuleParamsProvider.defaults(), creditService, userMapper);
+                reservationSlotMapper, schema, exact, RuleParamsProvider.defaults(), creditService, userMapper, mock(RoomMaintenanceMapper.class));
 
         RoomBoardService.Board board = exactService.build(TODAY, ME);
 

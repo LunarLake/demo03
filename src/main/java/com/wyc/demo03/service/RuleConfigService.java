@@ -47,7 +47,19 @@ public interface RuleConfigService {
         private final String note;
     }
 
-    /** 当前生效版本；空表时返回 null。 */
+    /** 配置页在同一读取事务中获得的版本和参数。 */
+    @Getter
+    @AllArgsConstructor
+    class PageView {
+        private final RuleVersion effectiveVersion;
+        private final VersionView latestVersion;
+        private final List<ParamView> params;
+        private final List<VersionView> history;
+    }
+
+    PageView pageView();
+
+    /** 当前生效版本；没有符合应用时钟的版本时返回 null。 */
     RuleVersion currentVersion();
 
     /** 当前生效参数（含默认值填充）。 */
@@ -70,6 +82,6 @@ public interface RuleConfigService {
      */
     RuleVersion publish(Map<String, String> submitted, Long adminId, String note);
 
-    /** 发布管理员编辑页提交的完整参数，基准版本为 0 表示此前没有生效版本。 */
+    /** 发布管理员编辑页提交的参数。基准为编辑时的最新发布版本，0 表示当时还没有发布记录。 */
     RuleVersion publish(Map<String, String> submitted, Long adminId, String note, Integer baseVersion);
 }

@@ -324,7 +324,10 @@ class TemplateRenderingTest {
         pending.put("target_id", 42L);
         pending.put("reason", "时段其实是空的");
         pending.put("evidence", "会议纪要 <附件> & 现场记录");
-        pending.put("original_decision", "MANUAL_REJECTED");
+        pending.put("decisionText", "教师预约了同一房间的重叠时段，系统取消了这笔预约。");
+        pending.put("roomName", "一号会议室");
+        pending.put("start_time", LocalDateTime.of(2026, 10, 21, 10, 0));
+        pending.put("end_time", LocalDateTime.of(2026, 10, 21, 10, 30));
         pending.put("created_at", LocalDateTime.of(2026, 10, 20, 9, 0));
         pending.put("due_at", LocalDateTime.of(2026, 10, 23, 9, 0));
         pending.put("applicantName", "学生一");
@@ -335,7 +338,12 @@ class TemplateRenderingTest {
                 "pending", List.of(pending), "decided", List.of(decided), "overdue", 1, "failedAppealId", 1L)));
 
         assertTrue(html.contains("学生一") && html.contains("学生二"));
-        assertTrue(html.contains("申诉成立"), "结论下拉必须包含三种终态");
+        assertTrue(html.contains("<option value=\"UPHELD\">维持原判</option>"));
+        assertTrue(html.contains("<option value=\"REVOKED\">申诉成立</option>"));
+        assertFalse(html.contains("<option value=\"PARTIAL\""));
+        assertTrue(html.contains("一号会议室") && html.contains("2026-10-21 10:00 至 2026-10-21 10:30"));
+        assertTrue(html.contains("系统取消了这笔预约"));
+        assertTrue(html.contains("data-availability-url=\"/api/admin/appeal/replacement-availability\""));
         assertTrue(html.contains("已超过应办结时间"));
         assertTrue(html.contains("会议纪要 &lt;附件&gt; &amp; 现场记录"));
         assertFalse(html.contains("<附件>"));

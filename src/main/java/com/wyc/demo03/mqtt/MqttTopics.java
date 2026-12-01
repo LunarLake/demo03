@@ -21,9 +21,6 @@ public final class MqttTopics {
     /** 心跳，30 秒一次。 */
     public static final String SUFFIX_HEARTBEAT = "heartbeat";
 
-    /** 设备事件（手动释放、故障、掉电恢复）。 */
-    public static final String SUFFIX_EVENT = "event";
-
     /** 后端订阅的回执主题。 */
     public static final String SUBSCRIBE_ACK = "room/+/ack";
 
@@ -50,23 +47,5 @@ public final class MqttTopics {
 
     public static String heartbeat(String deviceCode) {
         return "room/" + deviceCode + "/" + SUFFIX_HEARTBEAT;
-    }
-
-    public static String event(String deviceCode) {
-        return "room/" + deviceCode + "/" + SUFFIX_EVENT;
-    }
-
-    /**
-     * 从 {@code room/{deviceCode}/{suffix}} 里取 deviceCode；格式不符返回 {@code null}。
-     */
-    public static String deviceCodeOf(String topic) {
-        if (topic == null) {
-            return null;
-        }
-        String[] parts = topic.split("/");
-        if (parts.length != 3 || !"room".equals(parts[0]) || parts[1].isEmpty()) {
-            return null;
-        }
-        return parts[1];
     }
 }

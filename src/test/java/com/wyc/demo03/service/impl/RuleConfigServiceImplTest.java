@@ -2,12 +2,13 @@ package com.wyc.demo03.service.impl;
 
 import com.wyc.demo03.domain.RuleParamKey;
 import com.wyc.demo03.domain.RuleParams;
+import com.wyc.demo03.entity.AuditLog;
 import com.wyc.demo03.entity.RuleConfig;
 import com.wyc.demo03.entity.RuleVersion;
 import com.wyc.demo03.mapper.AuditLogMapper;
 import com.wyc.demo03.mapper.RuleConfigMapper;
 import com.wyc.demo03.mapper.RuleVersionMapper;
-import com.wyc.demo03.rule.RuleParamsProvider;
+import com.wyc.demo03.rule.DbRuleParamsProvider;
 import com.wyc.demo03.support.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,17 +17,21 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -43,7 +48,6 @@ class RuleConfigServiceImplTest {
 
     @Mock private RuleVersionMapper ruleVersionMapper;
     @Mock private RuleConfigMapper ruleConfigMapper;
-    @Mock private RuleParamsProvider paramsProvider;
     @Mock private AuditLogMapper auditLogMapper;
 
     private final MutableClock clock = MutableClock.at(T0);
@@ -51,18 +55,14 @@ class RuleConfigServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        var paramsProvider = new DbRuleParamsProvider(ruleVersionMapper, ruleConfigMapper, clock);
         service = new RuleConfigServiceImpl(ruleVersionMapper, ruleConfigMapper, paramsProvider,
                 auditLogMapper, clock);
-    }
-
-    private void stubCurrentParams() {
-        when(paramsProvider.current()).thenReturn(RuleParams.defaults());
     }
 
     @Test
     @DisplayName("未知参数名直接拒绝：拼错一个键就会让整条规则静默失效")
     void rejectsUnknownKey() {
-        stubCurrentParams();
         assertThrows(IllegalArgumentException.class,
                 () -> service.publish(Map.of("AUTO_APPROVE_CREDITX", "95"), 1L, "typo"));
         verify(ruleVersionMapper, never()).insert(any(RuleVersion.class));
@@ -71,7 +71,6 @@ class RuleConfigServiceImplTest {
     @Test
     @DisplayName("越界数值被拒绝并给出允许范围")
     void rejectsOutOfRange() {
-        stubCurrentParams();
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> service.publish(Map.of("AUTO_APPROVE_CREDIT", "900"), 1L, "too high"));
         assertTrue(ex.getMessage().contains("超出允许范围"));
@@ -81,7 +80,6 @@ class RuleConfigServiceImplTest {
     @Test
     @DisplayName("非整数被拒绝")
     void rejectsNonNumeric() {
-        stubCurrentParams();
         assertThrows(IllegalArgumentException.class,
                 () -> service.publish(Map.of("AUTO_APPROVE_CREDIT", "九十"), 1L, "abc"));
     }
@@ -89,7 +87,6 @@ class RuleConfigServiceImplTest {
     @Test
     @DisplayName("阈值倒置被拒绝：低于准入线却还要转人工是自相矛盾的配置")
     void rejectsInvertedThresholds() {
-        stubCurrentParams();
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> service.publish(Map.of(
                         "BASE_RULE_MIN_CREDIT", "95",
@@ -100,7 +97,6 @@ class RuleConfigServiceImplTest {
     @Test
     @DisplayName("发布成功：版本号自增，并写入**完整**参数快照（8 条）")
     void publishWritesFullSnapshot() {
-        stubCurrentParams();
         when(ruleVersionMapper.maxVersionNo()).thenReturn(3);
         when(ruleVersionMapper.insert(any(RuleVersion.class))).thenAnswer(inv -> {
             inv.getArgument(0, RuleVersion.class).setId(99L);
@@ -114,7 +110,7 @@ class RuleConfigServiceImplTest {
         assertEquals(7L, version.getCreatedBy());
 
         ArgumentCaptor<RuleConfig> captor = ArgumentCaptor.forClass(RuleConfig.class);
-        verify(ruleConfigMapper, org.mockito.Mockito.times(RuleParamKey.values().length))
+        verify(ruleConfigMapper, times(RuleParamKey.values().length))
                 .insert(captor.capture());
 
         List<RuleConfig> configs = captor.getAllValues();
@@ -132,7 +128,6 @@ class RuleConfigServiceImplTest {
     @Test
     @DisplayName("空提交也算一次发布：只改说明不改数值，保留完整可追溯链")
     void publishWithNoChangesStillCreatesVersion() {
-        stubCurrentParams();
         when(ruleVersionMapper.maxVersionNo()).thenReturn(null);
         when(ruleVersionMapper.insert(any(RuleVersion.class))).thenAnswer(inv -> {
             inv.getArgument(0, RuleVersion.class).setId(1L);
@@ -146,9 +141,131 @@ class RuleConfigServiceImplTest {
     }
 
     @Test
+    void pageKeepsParamsAndEffectiveVersionTogetherWhenClockCrossesBoundary() {
+        RuleVersion effective = version(1, T0.minusDays(1));
+        RuleVersion latest = version(2, T0.plusSeconds(1));
+        when(ruleVersionMapper.findCurrent(T0)).thenAnswer(inv -> {
+            clock.set(latest.getEffectiveFrom());
+            return effective;
+        });
+        when(ruleVersionMapper.selectList(null)).thenReturn(List.of(effective, latest));
+        when(ruleConfigMapper.findByVersionId(1L)).thenReturn(List.of(autoCredit(93)));
+
+        var page = service.pageView();
+
+        assertEquals(1, page.getEffectiveVersion().getVersionNo());
+        assertEquals(2, page.getLatestVersion().getVersionNo());
+        assertEquals(93, page.getParams().stream()
+                .filter(p -> p.getKey().equals("AUTO_APPROVE_CREDIT"))
+                .findFirst().orElseThrow().getCurrentValue());
+        verify(ruleVersionMapper).findCurrent(any(LocalDateTime.class));
+    }
+
+    @Test
+    void publishUsesSameTimeForInheritedParamsAndEffectiveFrom() {
+        LocalDateTime sampledAt = T0.withNano(900_000_000);
+        clock.set(sampledAt);
+        when(ruleVersionMapper.maxVersionNo()).thenReturn(2);
+        when(ruleVersionMapper.findCurrent(sampledAt)).thenAnswer(inv -> {
+            clock.set(T0.plusSeconds(1));
+            return version(1, T0.minusDays(1));
+        });
+        when(ruleConfigMapper.findByVersionId(1L)).thenReturn(List.of(autoCredit(93)));
+        when(ruleVersionMapper.insert(any(RuleVersion.class))).thenAnswer(inv -> {
+            inv.getArgument(0, RuleVersion.class).setId(3L);
+            return 1;
+        });
+
+        RuleVersion published = service.publish(Map.of("MANUAL_REVIEW_HEADCOUNT", "3"), 7L, null, 2);
+
+        assertEquals(3, published.getVersionNo());
+        assertEquals(T0, published.getEffectiveFrom(), "截断到秒，避免发布后短暂不生效");
+        assertEquals("93", capturedAutoCredit());
+        ArgumentCaptor<AuditLog> audit = ArgumentCaptor.forClass(AuditLog.class);
+        verify(auditLogMapper).insert(audit.capture());
+        assertEquals(sampledAt, audit.getValue().getCreatedAt());
+        verify(ruleVersionMapper).findCurrent(any(LocalDateTime.class));
+    }
+
+    @Test
+    void publishedVersionStillSuppliesBaseWhenNoVersionIsEffective() {
+        when(ruleVersionMapper.selectList(null)).thenReturn(List.of(version(1, T0.plusMinutes(1))));
+        when(ruleVersionMapper.maxVersionNo()).thenReturn(1);
+        when(ruleVersionMapper.insert(any(RuleVersion.class))).thenAnswer(inv -> {
+            inv.getArgument(0, RuleVersion.class).setId(2L);
+            return 1;
+        });
+
+        var page = service.pageView();
+        assertNull(page.getEffectiveVersion());
+        assertEquals(1, page.getLatestVersion().getVersionNo());
+
+        RuleVersion published = service.publish(Map.of(), 7L, null, page.getLatestVersion().getVersionNo());
+        assertEquals(2, published.getVersionNo());
+        assertEquals(T0, published.getEffectiveFrom());
+        assertEquals(String.valueOf(RuleParams.defaults().autoApproveCredit()), capturedAutoCredit());
+    }
+
+    @Test
+    void staleBaseVersionRequiresRefreshWithoutWritingAnything() {
+        when(ruleVersionMapper.maxVersionNo()).thenReturn(2);
+
+        IllegalArgumentException stale = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(Map.of(), 7L, null, 1));
+
+        assertTrue(stale.getMessage().contains("刷新"));
+        verify(ruleVersionMapper, never()).insert(any(RuleVersion.class));
+        verifyNoInteractions(ruleConfigMapper, auditLogMapper);
+    }
+
+    @Test
+    void uniqueVersionKeyRejectsSecondPublishWhenBothReadSameLatestVersion() {
+        when(ruleVersionMapper.maxVersionNo()).thenReturn(2);
+        when(ruleVersionMapper.insert(any(RuleVersion.class)))
+                .thenAnswer(inv -> {
+                    inv.getArgument(0, RuleVersion.class).setId(3L);
+                    return 1;
+                })
+                .thenThrow(new DuplicateKeyException("uk_version_no"));
+
+        assertEquals(3, service.publish(Map.of(), 7L, null, 2).getVersionNo());
+        IllegalArgumentException collision = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(Map.of(), 8L, null, 2));
+
+        assertTrue(collision.getMessage().contains("刷新"));
+        ArgumentCaptor<RuleVersion> attempted = ArgumentCaptor.forClass(RuleVersion.class);
+        verify(ruleVersionMapper, times(2)).insert(attempted.capture());
+        assertTrue(attempted.getAllValues().stream().allMatch(v -> v.getVersionNo() == 3));
+        verify(ruleConfigMapper, times(RuleParamKey.values().length)).insert(any(RuleConfig.class));
+        verify(auditLogMapper).insert(any(AuditLog.class));
+    }
+
+    private String capturedAutoCredit() {
+        ArgumentCaptor<RuleConfig> configs = ArgumentCaptor.forClass(RuleConfig.class);
+        verify(ruleConfigMapper, times(RuleParamKey.values().length)).insert(configs.capture());
+        return configs.getAllValues().stream()
+                .filter(c -> c.getParamKey().equals("AUTO_APPROVE_CREDIT"))
+                .findFirst().orElseThrow().getParamValue();
+    }
+
+    private static RuleVersion version(int number, LocalDateTime effectiveFrom) {
+        RuleVersion version = new RuleVersion();
+        version.setId((long) number);
+        version.setVersionNo(number);
+        version.setEffectiveFrom(effectiveFrom);
+        return version;
+    }
+
+    private static RuleConfig autoCredit(int value) {
+        RuleConfig config = new RuleConfig();
+        config.setParamKey("AUTO_APPROVE_CREDIT");
+        config.setParamValue(String.valueOf(value));
+        return config;
+    }
+
+    @Test
     @DisplayName("配置页展示 8 个白名单参数，并带上当前值")
     void currentParamsViewCoversWhitelist() {
-        stubCurrentParams();
         var views = service.currentParamsView();
 
         assertEquals(RuleParamKey.values().length, views.size());

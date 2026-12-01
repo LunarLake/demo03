@@ -9,39 +9,35 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @Configuration
 public class WebConfig implements WebMvcConfigurer {
 
+    private static final String[] PUBLIC_RESOURCES = {
+            "/vendor/**", "/js/**", "/ui-tokens.css", "/admin.css", "/board.css",
+            "/favicon.ico", "/verityImg", "/error"
+    };
+
     private final RoleInterceptor roleInterceptor;
     private final LogInterceptor logInterceptor;
     private final CsrfInterceptor csrfInterceptor;
     private final AdminInterceptor adminInterceptor;
+    private final PersonalCreditAppealInterceptor personalCreditAppealInterceptor;
     // 注册拦截器，设置拦截路径和排除路径
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(roleInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns(
-                        "/login", "/loginAction",
-                        "/register", "/registerAction",
-                        "/verityImg", "/error",
-                        "/css/**", "/js/**", "/images/**",
-                        "/**/*.css", "/**/*.js", "/**/*.jpg", "/**/*.png", "/**/*.gif", "/**/*.ico"
-                );
+                .excludePathPatterns(PUBLIC_RESOURCES)
+                .excludePathPatterns("/login", "/loginAction", "/register", "/registerAction");
 
         registry.addInterceptor(logInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns(
-                        "/verityImg", "/error",
-                        "/css/**", "/js/**", "/images/**",
-                        "/**/*.css", "/**/*.js", "/**/*.jpg", "/**/*.png", "/**/*.gif", "/**/*.ico"
-                );
+                .excludePathPatterns(PUBLIC_RESOURCES);
 
         // CSRF 防护：全部路径（含登录/注册匿名表单），排除静态资源
         registry.addInterceptor(csrfInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns(
-                        "/verityImg", "/error",
-                        "/css/**", "/js/**", "/images/**",
-                        "/**/*.css", "/**/*.js", "/**/*.jpg", "/**/*.png", "/**/*.gif", "/**/*.ico"
-                );
+                .excludePathPatterns(PUBLIC_RESOURCES);
+
+        registry.addInterceptor(personalCreditAppealInterceptor)
+                .addPathPatterns("/credit", "/appeal", "/appeal/new", "/appeal/submit");
 
         // 管理员：会议室管理 + 审批管理 + 控制台总览 + 系统日志 + 规则配置 + 申诉复核
         registry.addInterceptor(adminInterceptor)
@@ -49,10 +45,10 @@ public class WebConfig implements WebMvcConfigurer {
                         "/room/add", "/room/update", "/room/delete/**",
                         "/reservation/approve", "/reservation/approve-list",
                         "/reservation/reject", "/reservation/detail/**",
-                        "/reservation/penalty",
+                        "/reservation/penalty", "/reservation/admin-cancel",
                         "/appeal/review", "/appeal/decide",
                         "/admin/**",
-                        "/api/report-*"
+                        "/api/report-*", "/api/admin/appeal/replacement-availability"
                 );
     }
 }

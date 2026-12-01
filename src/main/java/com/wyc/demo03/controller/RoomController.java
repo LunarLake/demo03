@@ -2,9 +2,7 @@ package com.wyc.demo03.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.wyc.demo03.entity.MeetingRoom;
-import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.service.MeetingRoomService;
-import com.wyc.demo03.service.ReservationService;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -30,11 +28,9 @@ import java.util.List;
 @Controller
 public class RoomController {
     private final MeetingRoomService meetingRoomService;
-    private final ReservationService reservationService;
 
-    public RoomController(MeetingRoomService meetingRoomService, ReservationService reservationService) {
+    public RoomController(MeetingRoomService meetingRoomService) {
         this.meetingRoomService = meetingRoomService;
-        this.reservationService = reservationService;
     }
 
     // ====================================================================
@@ -121,6 +117,8 @@ public class RoomController {
             ra.addFlashAttribute("info", "该会议室有" + result.substring(11) + "个活跃预约，无法删除");
         } else if ("has_history".equals(result)) {
             ra.addFlashAttribute("info", "该会议室有历史预约，无法删除。如需停止预约，可设为维护中");
+        } else if ("has_maintenance".equals(result)) {
+            ra.addFlashAttribute("info", "该会议室有计划维护，请先移除维护安排");
         } else if ("has_bound_devices".equals(result)) {
             ra.addFlashAttribute("info", "该会议室已绑定设备，无法删除。如需停止预约，可设为维护中");
         } else if ("success".equals(result)) {

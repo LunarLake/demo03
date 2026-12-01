@@ -7,6 +7,10 @@ import com.wyc.demo03.common.SlotConflictException;
 import com.wyc.demo03.config.SlotProperties;
 import com.wyc.demo03.domain.DecisionPath;
 import com.wyc.demo03.domain.ReservationStatus;
+import com.wyc.demo03.domain.ReservationPolicy;
+import com.wyc.demo03.mapper.RoomMaintenanceMapper;
+import com.wyc.demo03.service.NotificationService;
+import com.wyc.demo03.common.RoleConstant;
 import com.wyc.demo03.domain.RuleContext;
 import com.wyc.demo03.domain.RuleOutcome;
 import com.wyc.demo03.domain.SlotCheck;
@@ -87,6 +91,8 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
     private final com.wyc.demo03.mapper.UserMapper userMapper;
     private final Clock clock;
     private final DeviceNotifier deviceNotifier;
+    private final RoomMaintenanceMapper roomMaintenanceMapper;
+    private final NotificationService notifications;
 
     /** 预约 ID → 签到码输错次数（内存版，单实例部署适用）。 */
     private final ConcurrentMap<Long, AtomicInteger> checkInFailures = new ConcurrentHashMap<>();
@@ -101,8 +107,15 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
     @Override
     @Transactional(rollbackFor = Exception.class)
     public SubmitResult submit(Reservation form, Long userId, String role) {
-        boolean teacher = "TEACHER".equals(role);
-        if (!teacher) {
+        return submit(form, userId, role, false, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public SubmitResult submit(Reservation form, Long userId, String role,
+                               boolean overrideConfirmed, String overrideReason) {
+        boolean direct = ReservationPolicy.booksDirectly(role);
+        if (!direct) {
             // MySQL 的一致性读快照在首次普通查询时建立，必须先锁住同一提交人。
             userMapper.lockById(userId);
         }
@@ -120,6 +133,9 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
             return SubmitResult.fail(slotCheck.code(), slotCheck.message());
         }
 
+        if (roomMaintenanceMapper.hasOverlapForUpdate(form.getRoomId(), form.getStartTime(), form.getEndTime())) {
+            return SubmitResult.fail("room_maintenance", "该时段与房间计划维护重叠，请另选时段");
+        }
         List<SlotUnit> units = slotService.unitsOf(form.getStartTime(), form.getEndTime());
         // 只读预检：真正仲裁在 occupy() 的唯一键
         List<ReservationSlot> occupied = slotService.findOccupied(form.getRoomId(), units);
@@ -127,13 +143,13 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         if (hasUnindexedOverlap(form, occupied)) {
             return SubmitResult.fail("slot_conflict", "该时段与已有预约重叠，请改选其他时段");
         }
-        if (teacher) {
-            return submitAsTeacher(form, userId, room, units, occupied);
+        if (direct) {
+            return submitDirect(form, userId, role, room, units, occupied, overrideConfirmed, overrideReason);
         }
         return submitAsStudent(form, userId, role, room, slotCheck, units, occupied, now);
     }
 
-    /** 学生（及管理员）路径：走三层规则。 */
+    /** 学生路径：走三层规则。 */
     private SubmitResult submitAsStudent(Reservation form, Long userId, String role, MeetingRoom room,
                                          SlotCheck slotCheck, List<SlotUnit> units,
                                          List<ReservationSlot> occupied, LocalDateTime now) {
@@ -197,17 +213,20 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         }
     }
 
-    /** 教师路径：可覆盖尚未开始的学生预约，教师之间冲突直接拒绝（文档 3.2.1）。 */
-    private SubmitResult submitAsTeacher(Reservation form, Long userId, MeetingRoom room,
-                                         List<SlotUnit> units, List<ReservationSlot> occupied) {
+    /** 教师和管理员直接预约，按角色校验覆盖范围。 */
+    private SubmitResult submitDirect(Reservation form, Long userId, String role, MeetingRoom room,
+                                      List<SlotUnit> units, List<ReservationSlot> occupied,
+                                      boolean overrideConfirmed, String submittedReason) {
+        boolean admin = RoleConstant.ADMIN.equals(role);
         int attendee = form.getAttendeeCount() == null ? 1 : form.getAttendeeCount();
-        if (attendee > (room.getCapacity() == null ? attendee : room.getCapacity())) {
+        if (attendee <= 0 || room.getCapacity() == null || attendee > room.getCapacity()) {
             return SubmitResult.fail("over_capacity",
                     "参会人数超过房间容量（" + room.getCapacity() + " 人）");
         }
 
         List<Reservation> owners = loadOwners(occupied);
         Map<Long, String> ownerRoles = loadRoles(owners);
+        LocalDateTime now = now();
 
         for (Reservation owner : owners) {
             if (!owner.getStartTime().isBefore(form.getEndTime()) || !owner.getEndTime().isAfter(form.getStartTime())) {
@@ -217,54 +236,88 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
             if (userId.equals(owner.getUserId())) {
                 return SubmitResult.fail("own_conflict", "你在该时段已有预约，请先取消原预约");
             }
-            if ("TEACHER".equals(ownerRole)) {
-                return SubmitResult.fail("teacher_conflict", "该时段已有其他教师的预约，无法覆盖");
+            if (!ReservationPolicy.canOverrideRole(role, ownerRole)) {
+                if (!admin && RoleConstant.TEACHER.equals(ownerRole)) {
+                    return SubmitResult.fail("teacher_conflict", "该时段已有其他教师的预约，无法覆盖");
+                }
+                return SubmitResult.fail("override_role", "当前角色无权覆盖该预约");
             }
-            if (!"STUDENT".equals(ownerRole)) {
-                return SubmitResult.fail("override_not_student", "教师只能覆盖尚未开始的学生预约");
+            if (owner.hasStarted(now) || owner.statusOrNull() == ReservationStatus.CHECKED_IN) {
+                return SubmitResult.fail("override_started", "该预约已开始或已签到，无法覆盖");
+            }
+            if (!ReservationPolicy.canOverrideTime(role, owner, now)) {
+                return SubmitResult.fail("override_cutoff", "教师须在原预约开始前 "
+                        + ReservationPolicy.TEACHER_OVERRIDE_HOURS + " 小时之前完成覆盖");
             }
         }
-        LocalDateTime now = now();
-        // 2) 已开始的预约不可覆盖（含已进入签到窗口）
-        for (Reservation owner : owners) {
-            if (owner.hasStarted(now)) {
-                return SubmitResult.fail("override_started",
-                        "该时段已有已开始的预约，不可覆盖；请选择其他时间");
-            }
+        if (admin && !owners.isEmpty() && (!overrideConfirmed || !validCancellationReason(submittedReason))) {
+            return SubmitResult.fail("override_confirmation_required", "请填写覆盖原因并确认取消原预约（最多 200 字）");
         }
         SlotCheck slotCheck = slotSchema.check(form.getStartTime(), form.getEndTime(), now);
         if (slotCheck.invalid()) {
             return SubmitResult.fail(slotCheck.code(), slotCheck.message());
         }
-        // 3) 覆盖尚未开始的学生预约：整笔取消 + 释放单元 + 撤销码
-        String overrideReason = "被教师的预约覆盖，请重新选择时段";
+        String source = admin ? "ADMIN_OVERRIDE" : "TEACHER_OVERRIDE";
+        String overrideReason = admin && !owners.isEmpty() ? submittedReason.strip() : "被教师的预约覆盖，请重新选择时段";
         for (Reservation owner : owners) {
-            int moved = baseMapper.transit(owner.getId(),
-                    owner.getReservationStatus(), ReservationStatus.CANCELED.code(),
-                    null, overrideReason, now);
-            if (moved != 1) {
-                // 状态在这期间被别人改过：不能"取消了却没释放单元"，必须整体回滚
+            if (!cancelReservation(owner, source, overrideReason, userId, now)) {
                 throw new IllegalStateException("覆盖失败：目标预约状态已变化，请刷新后重试");
             }
-            baseMapper.setCancelSource(owner.getId(), "TEACHER_OVERRIDE");
-            slotService.release(owner.getId());
-            checkinCodeService.revoke(owner.getId());
-            audit("SYSTEM", AuditLog.Action.CANCEL, owner.getId(), "教师覆盖取消");
         }
 
-        // 4) 建立教师自己的预约
+        // 创建新预约，取消原预约和新占位在同一个事务中。
         Reservation r = buildReservation(form, userId, attendee, now);
         r.setReservationStatus(ReservationStatus.APPROVED.code());
-        r.setDecisionPath(DecisionPath.TEACHER_AUTO.name());
-        r.setHitRuleCodes(owners.isEmpty() ? null : "TEACHER_OVERRIDE:" + owners.size());
-        r.setApprovedAt(now);
-        save(r);
-        slotService.occupy(r.getId(), r.getRoomId(), units);
-        String code = checkinCodeService.issue(r.getId());
-        refreshScreen(r);
-        audit("TEACHER", AuditLog.Action.RESERVE, r.getId(),
-                owners.isEmpty() ? "教师预约直接通过" : "教师覆盖 " + owners.size() + " 笔预约");
+        r.setDecisionPath((admin ? DecisionPath.ADMIN_DIRECT : DecisionPath.TEACHER_AUTO).name());
+        r.setHitRuleCodes(owners.isEmpty() ? null : source + ":" + owners.size());
+        String code = saveApproved(r, units, now);
+        audit(actorName(userId), AuditLog.Action.RESERVE, r.getId(),
+                owners.isEmpty() ? "直接预约" : "覆盖 " + owners.size() + " 笔预约");
         return SubmitResult.ok(r.getId(), ReservationStatus.APPROVED, "预约已生效", code);
+    }
+
+    // ====================================================================
+    // 申诉替代预约
+    // ====================================================================
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long reserveAppealReplacement(Reservation form, Long beneficiaryId, Long reviewerId) {
+        MeetingRoom room = meetingRoomService.getByIdForUpdate(form.getRoomId());
+        LocalDateTime now = now();
+        if (room == null || !Integer.valueOf(0).equals(room.getRoomStatus())) {
+            throw new IllegalArgumentException("替代预约的房间不存在或正在维护");
+        }
+        int attendee = form.getAttendeeCount() == null ? 1 : form.getAttendeeCount();
+        if (attendee <= 0 || room.getCapacity() == null || attendee > room.getCapacity()) {
+            throw new IllegalArgumentException("替代房间无法容纳原预约人数");
+        }
+        SlotCheck check = slotSchema.check(form.getStartTime(), form.getEndTime(), now);
+        if (check.invalid()) {
+            throw new IllegalArgumentException(check.message());
+        }
+        if (roomMaintenanceMapper.hasOverlapForUpdate(form.getRoomId(), form.getStartTime(), form.getEndTime())) {
+            throw new IllegalArgumentException("替代时段与房间计划维护重叠");
+        }
+        List<SlotUnit> units = slotService.unitsOf(form.getStartTime(), form.getEndTime());
+        if (!slotService.findOccupied(form.getRoomId(), units).isEmpty() || hasUnindexedOverlap(form, List.of())) {
+            throw new IllegalStateException("替代时段已有预约，请另选时段");
+        }
+        Reservation replacement = buildReservation(form, beneficiaryId, attendee, now);
+        replacement.setReservationStatus(ReservationStatus.APPROVED.code());
+        replacement.setDecisionPath(DecisionPath.APPEAL_REBUILD.name());
+        replacement.setApprovedBy(reviewerId);
+        saveApproved(replacement, units, now);
+        audit(actorName(reviewerId), AuditLog.Action.RESERVE, replacement.getId(), "申诉替代预约");
+        return replacement.getId();
+    }
+
+    private String saveApproved(Reservation reservation, List<SlotUnit> units, LocalDateTime now) {
+        reservation.setApprovedAt(now);
+        save(reservation);
+        slotService.occupy(reservation.getId(), reservation.getRoomId(), units);
+        String code = checkinCodeService.issue(reservation.getId());
+        refreshScreen(reservation);
+        return code;
     }
 
     // ====================================================================
@@ -307,6 +360,9 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         SlotCheck slotCheck = slotSchema.check(r.getStartTime(), r.getEndTime(), now);
         if (slotCheck.invalid()) {
             return ApproveResult.fail(slotCheck.code(), slotCheck.message());
+        }
+        if (roomMaintenanceMapper.hasOverlapForUpdate(r.getRoomId(), r.getStartTime(), r.getEndTime())) {
+            return ApproveResult.fail("room_maintenance", "该时段与房间计划维护重叠，无法批准");
         }
         List<SlotUnit> units = slotService.unitsOf(r.getStartTime(), r.getEndTime());
         if (hasUnindexedOverlap(r, slotService.findOccupied(r.getRoomId(), units))) {
@@ -382,17 +438,54 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
             return "already_started";
         }
 
-        int moved = baseMapper.transit(reservationId, from.code(),
-                ReservationStatus.CANCELED.code(), null, "用户取消", now);
-        if (moved != 1) {
-            return "status_changed";
+        return cancelReservation(r, "USER", "用户取消", userId, now) ? "success" : "status_changed";
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void cancelAsAdmin(Long reservationId, Long adminId, String reason) {
+        User admin = adminId == null ? null : userService.getById(adminId);
+        if (admin == null || !RoleConstant.ADMIN.equals(admin.getRole())) {
+            throw new IllegalArgumentException("仅管理员可以取消他人的预约");
         }
-        baseMapper.setCancelSource(reservationId, "USER");
-        slotService.release(reservationId);
-        checkinCodeService.revoke(reservationId);
+        if (!validCancellationReason(reason)) {
+            throw new IllegalArgumentException("请填写取消原因（最多 200 字）");
+        }
+        Reservation r = baseMapper.findByIdForUpdate(reservationId);
+        if (r == null || r.statusOrNull() != ReservationStatus.APPROVED) {
+            throw new IllegalStateException("只能取消已通过的预约，待审批申请请使用驳回");
+        }
+        User owner = userService.getById(r.getUserId());
+        if (owner == null || !ReservationPolicy.canOverrideRole(RoleConstant.ADMIN, owner.getRole())) {
+            throw new IllegalArgumentException("管理取消仅适用于学生或教师的预约");
+        }
+        LocalDateTime now = now();
+        if (r.hasStarted(now)) {
+            throw new IllegalStateException("预约已开始，无法取消");
+        }
+        if (!cancelReservation(r, "ADMIN", reason.strip(), adminId, now)) {
+            throw new IllegalStateException("预约状态已变化，请刷新后重试");
+        }
+    }
+
+    private boolean cancelReservation(Reservation r, String source, String reason, Long actorId, LocalDateTime now) {
+        Long id = r.getId();
+        if (baseMapper.transit(id, r.getReservationStatus(), ReservationStatus.CANCELED.code(), null, reason, now) != 1) {
+            return false;
+        }
+        baseMapper.recordCancellation(id, source, actorId);
+        slotService.release(id);
+        checkinCodeService.revoke(id);
         refreshScreen(r);
-        audit("USER", AuditLog.Action.CANCEL, reservationId, "用户取消");
-        return "success";
+        audit(actorName(actorId), AuditLog.Action.CANCEL, id, source + "：" + reason);
+        if (!"USER".equals(source)) {
+            notifications.reservationCanceled(r, source, reason);
+        }
+        return true;
+    }
+
+    private static boolean validCancellationReason(String reason) {
+        return reason != null && !reason.isBlank() && reason.strip().length() <= 200;
     }
 
     // ====================================================================
@@ -561,6 +654,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
                 || !now().isAfter(r.getEndTime().plusMinutes(15))) {
             throw new IllegalArgumentException("只有已签到且超过预约结束 15 分钟的记录可认定超时占用");
         }
+        ensurePersonalCreditApplies(r);
         boolean written = creditService.adjust(r.getUserId(), CreditLog.Reason.OVERTIME_OCCUPY, null,
                 reservationId, null, actorName(adminId), penaltyNote(note));
         if (!written) {
@@ -580,12 +674,19 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
                 && r.statusOrNull() != ReservationStatus.FINISHED)) {
             throw new IllegalArgumentException("只有已签到的使用记录可认定违规使用");
         }
+        ensurePersonalCreditApplies(r);
         boolean written = creditService.adjust(r.getUserId(), CreditLog.Reason.VIOLATION, null,
                 reservationId, null, actorName(adminId), penaltyNote(note));
         if (!written) {
             throw new IllegalStateException("该预约已认定过违规，不能重复扣分");
         }
         audit(actorName(adminId), AuditLog.Action.CREDIT_ADJUST, reservationId, "认定违规使用 −20");
+    }
+
+    private void ensurePersonalCreditApplies(Reservation reservation) {
+        if (userMapper.isAdministrator(reservation.getUserId())) {
+            throw new IllegalArgumentException("管理员预约不参与个人信用扣分");
+        }
     }
 
     private static String penaltyNote(String note) {
@@ -646,6 +747,11 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
     @Override
     public List<Map<String, Object>> findApprovals() {
         return baseMapper.findApprovals();
+    }
+
+    @Override
+    public List<Map<String, Object>> findUpcomingManagedReservations() {
+        return baseMapper.findUpcomingManagedReservations(now());
     }
 
     @Override

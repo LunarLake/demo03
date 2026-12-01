@@ -1,70 +1,75 @@
 package com.wyc.demo03.service;
 
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 /**
- * 登录失败限流（内存版）：
- * 按 "用户名|IP" 计数，连续失败达到阈值后锁定一段时间。
- * 锁定到期后记录被惰性清除，重新计数。
- *
- * 注意：基于内存实现，仅适用于单实例部署；重启后计数清零。
+ * 按用户名和 IP 记录登录失败。连续 15 分钟无失败后清零，第 5 次失败锁定 15 分钟。
+ * 记录保存在单实例内存中，重启后清零。
  */
 @Service
+@RequiredArgsConstructor
 public class LoginAttemptService {
 
-    // 连续失败次数阈值
-    static final int MAX_FAILURES = 5;
-    // 锁定时长
-    static final Duration LOCK_DURATION = Duration.ofMinutes(15);
+    private static final int MAX_FAILURES = 5;
+    private static final Duration FAILURE_WINDOW = Duration.ofMinutes(15);
+    private static final Duration LOCK_DURATION = Duration.ofMinutes(15);
 
-    private final ConcurrentMap<String, AttemptRecord> attempts = new ConcurrentHashMap<>();
+    private final Clock clock;
+    private final ConcurrentMap<AttemptKey, AttemptRecord> attempts = new ConcurrentHashMap<>();
 
-    private record AttemptRecord(int failures, LocalDateTime lockedUntil) {
+    private record AttemptKey(String username, String ip) {
     }
 
-    /**
-     * 是否处于锁定状态（锁定未到期返回 true，已到期则清除记录并返回 false）。
-     */
+    private record AttemptRecord(int failures, Instant expiresAt) {
+
+        boolean isLocked() {
+            return failures >= MAX_FAILURES;
+        }
+
+        boolean isExpiredAt(Instant now) {
+            return !now.isBefore(expiresAt);
+        }
+    }
+
     public boolean isBlocked(String username, String ip) {
-        AttemptRecord record = attempts.get(key(username, ip));
-        if (record == null || record.lockedUntil() == null) {
-            return false;
-        }
-        if (LocalDateTime.now().isBefore(record.lockedUntil())) {
-            return true;
-        }
-        // 锁定已到期 → 惰性清除，重新计数
-        attempts.remove(key(username, ip));
-        return false;
+        AttemptRecord active = attempts.computeIfPresent(new AttemptKey(username, ip),
+                (key, record) -> record.isExpiredAt(clock.instant()) ? null : record);
+        return active != null && active.isLocked();
     }
 
-    /**
-     * 记录一次登录失败；达到阈值后进入锁定状态并重置计数。
-     */
     public void recordFailure(String username, String ip) {
-        attempts.compute(key(username, ip), (k, record) -> {
-            int failures = (record == null ? 0 : record.failures()) + 1;
-            LocalDateTime lockedUntil = failures >= MAX_FAILURES
-                    ? LocalDateTime.now().plus(LOCK_DURATION)
-                    : null;
-            // 触发锁定时把计数归零，避免锁定到期后立即再次触发
-            return new AttemptRecord(lockedUntil != null ? 0 : failures, lockedUntil);
+        attempts.compute(new AttemptKey(username, ip), (key, record) -> {
+            Instant now = clock.instant();
+            if (record == null || record.isExpiredAt(now)) {
+                return new AttemptRecord(1, now.plus(FAILURE_WINDOW));
+            }
+            if (record.isLocked()) {
+                return record;
+            }
+            int failures = record.failures() + 1;
+            Duration duration = failures == MAX_FAILURES ? LOCK_DURATION : FAILURE_WINDOW;
+            return new AttemptRecord(failures, now.plus(duration));
         });
     }
 
-    /**
-     * 登录成功后清除该 key 的失败记录。
-     */
+    /** 登录成功后清除该用户名和 IP 的失败记录。 */
     public void reset(String username, String ip) {
-        attempts.remove(key(username, ip));
+        attempts.remove(new AttemptKey(username, ip));
     }
 
-    private String key(String username, String ip) {
-        return username + "|" + ip;
+    public void cleanupExpiredAttempts() {
+        attempts.forEach((key, record) -> {
+            if (record.isExpiredAt(clock.instant())) {
+                // 只删除扫描时看到的记录，避免覆盖扫描后的失败更新。
+                attempts.computeIfPresent(key, (ignored, current) -> current == record ? null : current);
+            }
+        });
     }
 }

@@ -1,9 +1,13 @@
 package com.wyc.demo03.service.impl;
 
 import com.wyc.demo03.entity.Appeal;
+import com.wyc.demo03.domain.ReservationPolicy;
+import com.wyc.demo03.service.ReservationService;
+import com.wyc.demo03.service.NotificationService;
 import com.wyc.demo03.entity.AuditLog;
 import com.wyc.demo03.entity.CreditLog;
 import com.wyc.demo03.domain.ReservationStatus;
+import com.wyc.demo03.domain.AppealDecisionText;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.mapper.AppealMapper;
 import com.wyc.demo03.mapper.AuditLogMapper;
@@ -22,6 +26,7 @@ import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -43,12 +48,18 @@ public class AppealServiceImpl implements AppealService {
     private final UserService userService;
     private final AuditLogMapper auditLogMapper;
     private final Clock clock;
+    private final ReservationService reservationService;
+    private final NotificationService notifications;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Appeal submit(Long userId, Appeal.TargetType type, Long targetId, String reason, String evidence) {
         if (userId == null || type == null || targetId == null) {
             throw new IllegalArgumentException("申诉对象不能为空");
+        }
+        var applicant = userService.getById(userId);
+        if (applicant != null && !ReservationPolicy.canUsePersonalCreditAndAppeals(applicant.getRole())) {
+            throw new IllegalArgumentException("仅学生和教师可提交个人申诉");
         }
         if (reason == null || reason.isBlank()) {
             throw new IllegalArgumentException("请填写申诉说明");
@@ -91,7 +102,12 @@ public class AppealServiceImpl implements AppealService {
 
     @Override
     public List<Map<String, Object>> listPending() {
-        return appealMapper.findByStatus(Appeal.Status.SUBMITTED.name());
+        return appealMapper.findByStatus(Appeal.Status.SUBMITTED.name()).stream().map(row -> {
+            Map<String, Object> displayed = new HashMap<>(row);
+            displayed.put("decisionText", AppealDecisionText.display((String) row.get("original_decision"),
+                    (String) row.get("originalCancelSource")));
+            return displayed;
+        }).toList();
     }
 
     @Override
@@ -102,7 +118,13 @@ public class AppealServiceImpl implements AppealService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Appeal decide(Long appealId, Long reviewerId, Appeal.Status status, String note) {
-        if (status == null || !status.closed()) {
+        return decide(appealId, reviewerId, status, note, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Appeal decide(Long appealId, Long reviewerId, Appeal.Status status, String note, Replacement replacement) {
+        if (status != Appeal.Status.UPHELD && status != Appeal.Status.REVOKED) {
             throw new IllegalArgumentException("请选择复核结论");
         }
         if (note != null && note.length() > 500) {
@@ -122,9 +144,18 @@ public class AppealServiceImpl implements AppealService {
             throw new IllegalStateException("不能复核自己提交的申诉");
         }
         if (isOriginalApprover(appeal, reviewerId)) {
-            throw new IllegalStateException("复核人不得是原审核人，请换人处理");
+            throw new IllegalStateException("复核人不得是原审核人或处置人，请换人处理");
         }
 
+        boolean bookingRemedy = Appeal.TargetType.RESERVATION.name().equals(appeal.getTargetType())
+                && status == Appeal.Status.REVOKED;
+        if (bookingRemedy && (note == null || note.isBlank())) {
+            throw new IllegalArgumentException("预约申诉成立时，请填写向申请人提供的具体处理结果");
+        }
+        if (replacement != null && (!bookingRemedy || replacement.roomId() == null
+                || replacement.startTime() == null || replacement.endTime() == null)) {
+            throw new IllegalArgumentException("替代预约仅适用于成立的预约申诉，须填写房间和起止时间");
+        }
         LocalDateTime now = LocalDateTime.now(clock);
         String reviewNote = note == null || note.isBlank() ? status.label() : note.trim();
 
@@ -137,6 +168,22 @@ public class AppealServiceImpl implements AppealService {
         appeal.setReviewerId(reviewerId);
         appeal.setReviewNote(reviewNote);
         appeal.setDecidedAt(now);
+
+        if (replacement != null) {
+            Reservation original = reservationMapper.selectById(appeal.getTargetId());
+            if (original == null) {
+                throw new IllegalStateException("原预约不存在，无法安排替代预约");
+            }
+            Reservation form = new Reservation();
+            form.setRoomId(replacement.roomId());
+            form.setStartTime(replacement.startTime());
+            form.setEndTime(replacement.endTime());
+            form.setAttendeeCount(original.getAttendeeCount());
+            form.setPurpose(original.getPurpose());
+            Long replacementId = reservationService.reserveAppealReplacement(form, appeal.getUserId(), reviewerId);
+            appealMapper.recordReplacement(appealId, replacementId);
+            appeal.setReplacementReservationId(replacementId);
+        }
 
         // 申诉成立且对象是信用扣分 → 对冲原扣分（注意：不恢复房间单元）
         if (status == Appeal.Status.REVOKED && Appeal.TargetType.CREDIT.name().equals(appeal.getTargetType())) {
@@ -159,6 +206,7 @@ public class AppealServiceImpl implements AppealService {
             }
         }
 
+        notifications.appealDecided(appeal, status);
         audit(reviewerId, "APPEAL_DECIDE", appealId,
                 "复核结论：" + status.name() + "，" + appeal.getReviewNote());
         return appeal;
@@ -190,6 +238,9 @@ public class AppealServiceImpl implements AppealService {
                     && status != ReservationStatus.CANCELED
                     && status != ReservationStatus.TIMEOUT_RELEASED) {
                 throw new IllegalArgumentException("只有被拒绝、已取消或超时释放的预约可以申诉");
+            }
+            if (status == ReservationStatus.CANCELED && "USER".equals(r.getCancelSource())) {
+                throw new IllegalArgumentException("本人主动取消的预约不可申诉");
             }
             LocalDateTime base = r.getClosedAt() != null ? r.getClosedAt() : r.getEndTime();
             if (base != null && now.isAfter(base.plusDays(APPEAL_WINDOW_DAYS))) {
@@ -249,7 +300,7 @@ public class AppealServiceImpl implements AppealService {
             return false;
         }
         Reservation r = reservationMapper.selectById(reservationId);
-        return r != null && reviewerId.equals(r.getApprovedBy());
+        return r != null && (reviewerId.equals(r.getApprovedBy()) || reviewerId.equals(r.getCancelActorId()));
     }
 
     private String usernameOf(Long userId) {

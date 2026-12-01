@@ -78,7 +78,7 @@ class ControllerLayerTest {
         mainController = new MainController(userService, meetingRoomService,
                 attendanceRecordService, reservationService, loginAttemptService);
         ReservationController reservationController = new ReservationController(reservationService, meetingRoomService, accessService, roomBoardService, ruleConfigService, slotProps, java.time.Clock.systemDefaultZone());
-        RoomController roomController = new RoomController(meetingRoomService, reservationService);
+        RoomController roomController = new RoomController(meetingRoomService);
         com.wyc.demo03.service.LogService logService = org.mockito.Mockito.mock(com.wyc.demo03.service.LogService.class);
         org.mockito.Mockito.lenient().when(logService.list()).thenReturn(java.util.List.of());
         LogController logController = new LogController(logService, reservationService, attendanceRecordService);
@@ -108,7 +108,7 @@ class ControllerLayerTest {
 
     @Test
     void logoutRedirectsToLogin() throws Exception {
-        mockMvc.perform(get("/logout"))
+        mockMvc.perform(post("/logout"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/login"));
     }
@@ -629,7 +629,7 @@ class ControllerLayerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new MainController(userService, meetingRoomService, attendanceRecordService, reservationService, loginAttemptService),
                         new ReservationController(reservationService, meetingRoomService, accessService, roomBoardService, ruleConfigService, slotProps, java.time.Clock.systemDefaultZone()),
-                        new RoomController(meetingRoomService, reservationService),
+                        new RoomController(meetingRoomService),
                         new LogController(logService, reservationService, attendanceRecordService))
                 .setViewResolvers(new InternalResourceViewResolver("/WEB-INF/views/", ".html"))
                 .build();

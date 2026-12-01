@@ -21,7 +21,7 @@
 
         <div class="alert alert-light border small">
           复核须由未参与原处理的其他管理员办理。信用扣分工单选「申诉成立」会撤销该笔扣分。
-          信用扣分工单的「部分成立」与预约工单的复核仅记录结论。
+          预约申诉成立后，请填写处理结果，也可以为申请人安排替代预约。
         </div>
 
         <div class="card summary-card">
@@ -56,29 +56,81 @@
                     </td>
                     <td class="small" th:text="${a['reason']}"></td>
                     <td class="small text-break" th:text="${a['evidence'] ?: '—'}"></td>
-                    <td class="small text-muted" th:text="${a['original_decision']}"></td>
+                    <td class="small text-break">
+                      <div th:text="${a['decisionText']}"></div>
+                      <div th:if="${a['start_time'] != null and a['end_time'] != null}" class="text-muted mt-1">
+                        <div th:text="${a['roomName']}"></div>
+                        <div th:text="|${#temporals.format(a['start_time'], 'yyyy-MM-dd HH:mm')} 至 ${#temporals.format(a['end_time'], 'yyyy-MM-dd HH:mm')}|"></div>
+                      </div>
+                    </td>
                     <td class="small text-nowrap" th:text="${#temporals.format(a['due_at'], 'MM-dd HH:mm')}"></td>
                     <td>
                       <form
                         th:action="@{/appeal/decide}"
+                        th:with="retry=${failedAppealId != null and failedAppealId == a['id']},
+                                 accepted=${retry and failedAppealStatus == 'REVOKED'},
+                                 noteRequired=${accepted and a['target_type'] == 'RESERVATION'}"
                         method="post"
-                        class="d-flex gap-1 flex-wrap"
+                        class="d-grid gap-2"
+                        data-appeal-review
                       >
                         <input type="hidden" name="_csrf" th:value="${_csrf}" />
                         <input type="hidden" name="id" th:value="${a['id']}" />
-                        <select name="status" class="form-select form-select-sm ui-w-110">
-                          <option value="UPHELD">维持原判</option>
-                          <option value="REVOKED">申诉成立</option>
-                          <option value="PARTIAL">部分成立</option>
-                        </select>
-                        <input
-                          type="text"
-                          name="note"
-                          class="form-control form-control-sm ui-w-120"
-                          placeholder="意见"
-                          maxlength="500"
-                        />
-                        <button class="btn btn-sm btn-primary" type="submit">提交</button>
+                        <label class="small">复核结论
+                          <select name="status" class="form-select form-select-sm">
+                            <option value="UPHELD">维持原判</option>
+                            <option value="REVOKED" th:selected="${accepted}">申诉成立</option>
+                          </select>
+                        </label>
+                        <label class="small">复核意见<span data-note-required class="text-danger" th:hidden="${!noteRequired}">（必填）</span>
+                          <textarea
+                            name="note"
+                            class="form-control form-control-sm"
+                            rows="2"
+                            maxlength="500"
+                            th:required="${noteRequired}"
+                            th:text="${retry ? failedAppealNote : ''}"
+                          ></textarea>
+                        </label>
+                        <div th:if="${a['target_type'] == 'RESERVATION'}"
+                             th:data-availability-url="@{/api/admin/appeal/replacement-availability}"
+                             data-replacement hidden>
+                          <p class="small text-muted mb-2">请写明给申请人的具体处理结果。</p>
+                          <label class="form-check small mb-0">
+                            <input type="checkbox" class="form-check-input" data-arrange th:checked="${retry and failedReplacementRoomId != null}" />
+                            安排替代预约（选填）
+                          </label>
+                          <fieldset data-replacement-fields class="small mt-2" hidden disabled>
+                            <label class="d-block mb-2">替代房间
+                              <select name="replacementRoomId" class="form-select form-select-sm" required>
+                                <option value="">请选择房间</option>
+                                <option th:each="room : ${replacementRooms}" th:value="${room.id}"
+                                        th:text="|${room.roomName}（${room.capacity} 人）|"
+                                        th:selected="${retry and failedReplacementRoomId == room.id}"></option>
+                              </select>
+                            </label>
+                            <label class="d-block mb-2">日期
+                              <input data-replacement-date type="date" class="form-control form-control-sm"
+                                     th:min="${replacementDates?.first()}" th:max="${replacementDates?.last()}"
+                                     th:value="${retry and failedReplacementDate != null ? failedReplacementDate : replacementDates?.first()}" required />
+                            </label>
+                            <div class="mb-2" data-availability-message role="status" aria-live="polite"></div>
+                            <div class="d-flex gap-2">
+                              <label class="flex-fill">开始
+                                <select name="replacementStart" class="form-select form-select-sm" required disabled>
+                                  <option value="">请选择</option>
+                                </select>
+                              </label>
+                              <label class="flex-fill">结束
+                                <select name="replacementEnd" class="form-select form-select-sm" required disabled>
+                                  <option value="">请选择</option>
+                                </select>
+                              </label>
+                            </div>
+                            <button type="button" class="btn btn-link btn-sm px-0" data-refresh-slots hidden>刷新空闲时段</button>
+                          </fieldset>
+                        </div>
+                        <div><button class="btn btn-sm btn-primary" type="submit">提交复核</button></div>
                       </form>
                     </td>
                   </tr>
@@ -127,7 +179,11 @@
                       <span th:if="${a['status'] == 'PARTIAL'}" class="badge bg-info">部分成立</span>
                     </td>
                     <td class="small" th:text="${a['reviewerName']}"></td>
-                    <td class="small text-muted" th:text="${a['review_note']}"></td>
+                    <td class="small text-muted">
+                      <div th:text="${a['review_note']}"></div>
+                      <a th:if="${a['replacement_reservation_id'] != null}"
+                         th:href="@{/reservation/detail/{id}(id=${a['replacement_reservation_id']})}">查看替代预约</a>
+                    </td>
                   </tr>
                   <tr th:if="${#lists.isEmpty(decided)}">
                     <td colspan="7" class="ui-empty-cell">
@@ -143,5 +199,6 @@
       </section>
     </main>
     <th:block th:replace="~{fragments/common-scripts :: scripts}"></th:block>
+    <script th:src="@{/js/appeal-review.js}" defer></script>
   </body>
 </html>

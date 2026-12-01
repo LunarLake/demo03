@@ -19,6 +19,8 @@ import java.util.Optional;
 @Order(60)
 public class NoActiveViolationRule implements BasicRule {
 
+    public static final String REJECTION_MESSAGE = "存在未处理的违规记录，暂不可预约；请先完成申诉复核";
+
     @Override
     public String code() {
         return "B06_VIOLATION";
@@ -32,8 +34,7 @@ public class NoActiveViolationRule implements BasicRule {
     @Override
     public Optional<RuleOutcome> check(RuleContext ctx) {
         if (ctx.hasActiveViolation()) {
-            return Optional.of(RuleOutcome.reject(code(),
-                    "存在未处理的违规记录，暂不可预约；请先完成申诉复核"));
+            return Optional.of(RuleOutcome.reject(code(), REJECTION_MESSAGE));
         }
         return Optional.empty();
     }

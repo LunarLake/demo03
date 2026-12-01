@@ -25,7 +25,7 @@
                                 <span th:if="${detail['reservation_status'] == 1}" class="badge bg-success">已通过</span>
                                 <span th:if="${detail['reservation_status'] == 2}" class="badge bg-danger">已拒绝</span>
                                 <span th:if="${detail['reservation_status'] == 3}" class="badge bg-secondary"
-                                      th:text="${detail['cancel_source'] == 'TEACHER_OVERRIDE'} ? '已被教师覆盖' : '已取消'">已取消</span>
+                                      th:text="${detail['cancel_source'] == 'TEACHER_OVERRIDE' ? '已被教师覆盖' : (detail['cancel_source'] == 'ADMIN_OVERRIDE' ? '已被管理员覆盖' : '已取消')}">已取消</span>
                                 <span th:if="${detail['reservation_status'] == 5}" class="badge bg-secondary">超时释放</span>
                                 <span th:if="${detail['reservation_status'] == 6}" class="badge bg-primary">已签到</span>
                                 <span th:if="${detail['reservation_status'] == 7}" class="badge bg-secondary">已结束</span>
@@ -106,7 +106,20 @@
                 </table>
             </div>
         </div>
-        <div class="card summary-card mb-3" th:if="${detail['reservation_status'] == 6 or detail['reservation_status'] == 7}">
+        <div class="card summary-card mb-3" th:if="${detail['reservation_status'] == 1 and viewNow != null and detail['start_time'].isAfter(viewNow) and (detail.userRole == 'STUDENT' or detail.userRole == 'TEACHER')}">
+            <div class="card-header bg-white border-0"><h2 class="h5 mb-0">管理取消</h2></div>
+            <form th:action="@{/reservation/admin-cancel}" method="post" class="card-body"
+                  data-confirm="确定取消该预约？取消后会释放时段并撤销签到码。">
+                <input type="hidden" name="_csrf" th:value="${_csrf}" />
+                <input type="hidden" name="id" th:value="${detail.id}" />
+                <label for="adminCancelReason" class="form-label">取消原因</label>
+                <div class="d-flex gap-2 flex-wrap">
+                    <input id="adminCancelReason" name="reason" class="form-control ui-maxw-320" maxlength="200" required />
+                    <button type="submit" class="btn btn-outline-danger">取消预约</button>
+                </div>
+            </form>
+        </div>
+        <div class="card summary-card mb-3" th:if="${detail.userRole != 'ADMIN' and (detail['reservation_status'] == 6 or detail['reservation_status'] == 7)}">
             <div class="card-header bg-white border-0"><h2 class="h5 mb-0">人工认定（写入信用流水）</h2></div>
             <div class="card-body">
                 <p class="small text-muted">

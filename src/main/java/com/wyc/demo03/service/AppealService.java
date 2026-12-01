@@ -17,7 +17,7 @@ import java.util.Map;
  *   <li>复核人必须是**未参与原审核**的人，且不能是自己。</li>
  * </ul>
  *
- * <p>申诉成立只撤销信用扣分，**不恢复已释放的单元** —— 房间早就可能被别人订走了。
+ * <p>信用扣分申诉成立时撤销对应扣分。预约申诉可安排新的可用时段。
  */
 public interface AppealService {
 
@@ -40,11 +40,16 @@ public interface AppealService {
     /**
      * 复核。
      *
-     * @param status 只能是 UPHELD / REVOKED / PARTIAL
+     * @param status 只能是 UPHELD / REVOKED
      * @throws IllegalArgumentException 状态非法、工单不存在或已办结
      * @throws IllegalStateException    自审（复核人是申请人或原审核人）
      */
     Appeal decide(Long appealId, Long reviewerId, Appeal.Status status, String note);
+
+    record Replacement(Long roomId, LocalDateTime startTime, LocalDateTime endTime) {
+    }
+
+    Appeal decide(Long appealId, Long reviewerId, Appeal.Status status, String note, Replacement replacement);
 
     /** 超过应办结时间仍未处理的数量。 */
     int countOverdue(LocalDateTime now);

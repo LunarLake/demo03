@@ -3,8 +3,10 @@ package com.wyc.demo03.controller;
 import com.wyc.demo03.entity.Appeal;
 import com.wyc.demo03.entity.CreditAccount;
 import com.wyc.demo03.entity.RuleVersion;
+import com.wyc.demo03.service.AppealReplacementAvailability;
 import com.wyc.demo03.service.AppealService;
 import com.wyc.demo03.service.CreditService;
+import com.wyc.demo03.service.MeetingRoomService;
 import com.wyc.demo03.service.RuleConfigService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -27,11 +29,13 @@ import java.util.Map;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.model;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.view;
@@ -62,7 +66,8 @@ class AppealAndRuleControllerTest {
         // MockHttpSession 跨上下文使用时 Spring 会报 "Cannot reinitialize with different application context"
         mvc = MockMvcBuilders.standaloneSetup(
                         new CreditController(creditService, ruleConfigService, clock),
-                        new AppealController(appealService, clock),
+                        new AppealController(appealService, clock, mock(MeetingRoomService.class),
+                                mock(AppealReplacementAvailability.class)),
                         new RuleConfigController(ruleConfigService))
                 .setViewResolvers(resolver)
                 .build();
@@ -161,19 +166,32 @@ class AppealAndRuleControllerTest {
                 .andExpect(redirectedUrl("/appeal/review"))
                 .andExpect(flash().attribute("info", "复核人不得是原审核人，请换人处理"))
                 .andExpect(flash().attribute("infoType", "danger"))
-                .andExpect(flash().attribute("failedAppealId", 1L));
+                .andExpect(flash().attribute("failedAppealId", 1L))
+                .andExpect(flash().attribute("failedAppealStatus", "REVOKED"))
+                .andExpect(flash().attribute("failedAppealNote", "改判"));
     }
 
     // ==================== 规则配置 ====================
 
     @Test
-    void rulePageLoads() throws Exception {
-        when(ruleConfigService.currentParamsView()).thenReturn(List.of());
-        when(ruleConfigService.history()).thenReturn(List.of());
+    void rulePageKeepsEffectiveVersionAndLatestPublishedVersionSeparate() throws Exception {
+        LocalDateTime now = LocalDateTime.now(clock);
+        RuleVersion effective = new RuleVersion();
+        effective.setVersionNo(1);
+        effective.setEffectiveFrom(now.minusDays(1));
+        var latest = new RuleConfigService.VersionView(2L, 2, now.plusHours(1), "上次发布");
+        var history = List.of(latest);
+        var params = List.of(new RuleConfigService.ParamView(
+                "AUTO_APPROVE_CREDIT", "自动通过线", "分", 0, 100, 90, 93, "信用阈值"));
+        when(ruleConfigService.pageView()).thenReturn(new RuleConfigService.PageView(effective, latest, params, history));
 
         mvc.perform(get("/admin/rules"))
                 .andExpect(status().isOk())
-                .andExpect(view().name("rule-config"));
+                .andExpect(view().name("rule-config"))
+                .andExpect(model().attribute("version", effective))
+                .andExpect(model().attribute("latestVersion", latest))
+                .andExpect(model().attribute("params", params))
+                .andExpect(model().attribute("history", history));
     }
 
     @Test

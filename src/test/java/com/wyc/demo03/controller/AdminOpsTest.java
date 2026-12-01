@@ -36,8 +36,7 @@ class AdminOpsTest {
     void roomUpdateShowsActiveReservationHint() {
         // Arrange
         MeetingRoomService meetingRoomService = mock(MeetingRoomService.class);
-        ReservationService reservationService = mock(ReservationService.class);
-        RoomController controller = new RoomController(meetingRoomService, reservationService);
+        RoomController controller = new RoomController(meetingRoomService);
         when(meetingRoomService.updateRoom(any())).thenReturn("has_active:3");
 
         // Act
@@ -53,8 +52,7 @@ class AdminOpsTest {
     void roomUpdateSuccess() {
         // Arrange
         MeetingRoomService meetingRoomService = mock(MeetingRoomService.class);
-        ReservationService reservationService = mock(ReservationService.class);
-        RoomController controller = new RoomController(meetingRoomService, reservationService);
+        RoomController controller = new RoomController(meetingRoomService);
         when(meetingRoomService.updateRoom(any())).thenReturn("success");
 
         // Act
@@ -70,8 +68,7 @@ class AdminOpsTest {
     void roomDeleteDelegatesToService() {
         // Arrange
         MeetingRoomService meetingRoomService = mock(MeetingRoomService.class);
-        ReservationService reservationService = mock(ReservationService.class);
-        RoomController controller = new RoomController(meetingRoomService, reservationService);
+        RoomController controller = new RoomController(meetingRoomService);
         when(meetingRoomService.deleteRoom(1L)).thenReturn("success");
 
         // Act
@@ -86,8 +83,7 @@ class AdminOpsTest {
     void roomAddSavesRoom() {
         // Arrange
         MeetingRoomService meetingRoomService = mock(MeetingRoomService.class);
-        ReservationService reservationService = mock(ReservationService.class);
-        RoomController controller = new RoomController(meetingRoomService, reservationService);
+        RoomController controller = new RoomController(meetingRoomService);
 
         // Act
         MeetingRoom room = new MeetingRoom();

@@ -29,7 +29,7 @@
                     <th>申诉说明</th>
                     <th>状态</th>
                     <th>应办结</th>
-                    <th>复核意见</th>
+                    <th>复核结果</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -68,7 +68,14 @@
                       class="small text-nowrap"
                       th:text="${#temporals.format(a['due_at'], 'MM-dd HH:mm')}"
                     ></td>
-                    <td class="small text-muted" th:text="${a['review_note']}"></td>
+                    <td class="small text-muted">
+                      <div th:text="${a['review_note']}"></div>
+                      <div th:if="${a['replacementStart'] != null}">
+                        替代预约
+                        <span th:text="|${a['replacementRoom']} · ${#temporals.format(a['replacementStart'], 'MM-dd HH:mm')} 至 ${#temporals.format(a['replacementEnd'], 'MM-dd HH:mm')}|"></span>
+                        <a th:href="@{/my-reservations}">查看我的预约</a>
+                      </div>
+                    </td>
                   </tr>
                   <tr th:if="${#lists.isEmpty(appeals)}">
                     <td colspan="6" class="ui-empty-cell">

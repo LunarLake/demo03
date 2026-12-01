@@ -5,6 +5,7 @@ import com.wyc.demo03.entity.CreditLog;
 import com.wyc.demo03.mapper.CreditAccountMapper;
 import com.wyc.demo03.mapper.CreditLogMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
+import com.wyc.demo03.mapper.UserMapper;
 import com.wyc.demo03.support.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -46,13 +47,22 @@ class CreditServiceImplTest {
     @Mock private CreditAccountMapper accountMapper;
     @Mock private CreditLogMapper logMapper;
     @Mock private ReservationMapper reservationMapper;
+    @Mock private UserMapper userMapper;
 
     private final MutableClock clock = MutableClock.at(T0);
     private CreditServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new CreditServiceImpl(accountMapper, logMapper, reservationMapper, clock);
+        service = new CreditServiceImpl(accountMapper, logMapper, reservationMapper, userMapper, clock);
+    }
+
+    @Test
+    void adminNoShowDoesNotWriteCredit() {
+        when(userMapper.isAdministrator(USER)).thenReturn(true);
+        assertFalse(service.adjust(USER, CreditLog.Reason.NO_SHOW, null, 42L, null, "SYSTEM", null));
+        verify(accountMapper, never()).ensureAndLock(USER);
+        verify(logMapper, never()).insert(any(CreditLog.class));
     }
 
     @Test

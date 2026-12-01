@@ -1,9 +1,11 @@
 package com.wyc.demo03.service;
 
 import com.wyc.demo03.domain.ReservationStatus;
+import com.wyc.demo03.domain.ReservationPolicy;
+import com.wyc.demo03.entity.RoomMaintenance;
+import com.wyc.demo03.mapper.RoomMaintenanceMapper;
 import com.wyc.demo03.domain.RuleParams;
 import com.wyc.demo03.domain.SlotSchema;
-import com.wyc.demo03.domain.SlotUnit;
 import com.wyc.demo03.entity.MeetingRoom;
 import com.wyc.demo03.entity.Reservation;
 import com.wyc.demo03.entity.ReservationSlot;
@@ -13,13 +15,13 @@ import com.wyc.demo03.mapper.MeetingRoomMapper;
 import com.wyc.demo03.mapper.ReservationMapper;
 import com.wyc.demo03.mapper.ReservationSlotMapper;
 import com.wyc.demo03.rule.RuleParamsProvider;
+import com.wyc.demo03.rule.basic.NoActiveViolationRule;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -84,7 +86,7 @@ public class RoomBoardService {
 
     public record Board(String date, String openTime, String closeTime, int unitMinutes,
                         int slotsPerDay, boolean bookable, List<String> hourMarks,
-                        List<RoomRow> rooms, Limits limits) {
+                        List<RoomRow> rooms, Limits limits, String warning) {
     }
 
     private final MeetingRoomMapper meetingRoomMapper;
@@ -95,6 +97,7 @@ public class RoomBoardService {
     private final RuleParamsProvider ruleParamsProvider;
     private final CreditService creditService;
     private final UserMapper userMapper;
+    private final RoomMaintenanceMapper roomMaintenanceMapper;
 
     /**
      * 构建某日的排期板。
@@ -130,28 +133,39 @@ public class RoomBoardService {
         Map<Long, Reservation> byId = new HashMap<>();
         Map<Long, Set<Integer>> minePending = new HashMap<>();
         Map<Long, Set<Integer>> othersPending = new HashMap<>();
+        int unalignedPendingCount = 0;
         for (Reservation r : active) {
             byId.put(r.getId(), r);
             ReservationStatus status = r.statusOrNull();
             if (status != ReservationStatus.PENDING) {
                 continue;
             }
+            LocalDateTime start = r.getStartTime();
+            LocalDateTime end = r.getEndTime();
+            int from = slotSchema.indexOf(start);
+            int to = slotSchema.indexOf(end);
+            // 排期只校验能否显示，历史申请的原始起止不变。
+            if (from < 0 || to <= from || !day.equals(start.toLocalDate()) || !day.equals(end.toLocalDate())) {
+                unalignedPendingCount++;
+                continue;
+            }
             boolean mine = userId != null && userId.equals(r.getUserId());
             Map<Long, Set<Integer>> target = mine ? minePending : othersPending;
-            for (SlotUnit unit : slotSchema.split(r.getStartTime(), r.getEndTime())) {
-                target.computeIfAbsent(r.getRoomId(), k -> new HashSet<>()).add(unit.index());
+            Set<Integer> pendingSlots = target.computeIfAbsent(r.getRoomId(), k -> new HashSet<>());
+            for (int i = from; i < to; i++) {
+                pendingSlots.add(i);
             }
         }
 
-        boolean teacher = "TEACHER".equals(role);
-        Set<Long> students = new HashSet<>();
-        if (teacher) {
+        boolean direct = ReservationPolicy.booksDirectly(role);
+        Set<Long> overridableOwners = new HashSet<>();
+        if (direct) {
             List<Long> owners = active.stream().filter(Reservation::occupiesSlot)
                     .map(Reservation::getUserId).distinct().toList();
             if (!owners.isEmpty()) {
                 for (User user : userMapper.selectByIds(owners)) {
-                    if ("STUDENT".equals(user.getRole())) {
-                        students.add(user.getId());
+                    if (ReservationPolicy.canOverrideRole(role, user.getRole())) {
+                        overridableOwners.add(user.getId());
                     }
                 }
             }
@@ -162,9 +176,15 @@ public class RoomBoardService {
         List<MeetingRoom> rooms = new ArrayList<>(meetingRoomMapper.selectList(null));
         rooms.sort(Comparator.comparing(MeetingRoom::getId));
 
+        Map<Long, List<RoomMaintenance>> maintenanceByRoom = new HashMap<>();
+        for (RoomMaintenance window : roomMaintenanceMapper.findOverlappingOnDate(
+                day.atStartOfDay(), day.plusDays(1).atStartOfDay())) {
+            maintenanceByRoom.computeIfAbsent(window.getRoomId(), ignored -> new ArrayList<>()).add(window);
+        }
         List<RoomRow> rows = new ArrayList<>(rooms.size());
         for (MeetingRoom room : rooms) {
             boolean closed = Integer.valueOf(1).equals(room.getRoomStatus());
+            List<RoomMaintenance> maintained = maintenanceByRoom.getOrDefault(room.getId(), List.of());
             Map<Integer, Long> roomOccupied = occupied.getOrDefault(room.getId(), Map.of());
             Set<Integer> roomMinePending = minePending.getOrDefault(room.getId(), Set.of());
             Set<Integer> roomOthersPending = othersPending.getOrDefault(room.getId(), Set.of());
@@ -172,22 +192,29 @@ public class RoomBoardService {
             List<Slot> slots = new ArrayList<>(slotSchema.slotsPerDay());
             for (int i = 0; i < slotSchema.slotsPerDay(); i++) {
                 LocalDateTime start = slotSchema.startOf(day, i);
-                slots.add(judge(i, start, now, closed, tooFar, userId, students,
+                LocalDateTime end = start.plusMinutes(slotSchema.unitMinutes());
+                boolean planned = maintained.stream().anyMatch(window ->
+                        window.getStartTime().isBefore(end) && window.getEndTime().isAfter(start));
+                slots.add(judge(i, start, now, closed ? "房间维护中" : planned ? "计划维护" : null,
+                        tooFar, userId, role, overridableOwners,
                         roomOccupied, byId, roomMinePending, roomOthersPending));
             }
             rows.add(new RoomRow(room.getId(), room.getRoomName(), room.getCapacity(),
                     room.getRoomStatus() == null ? 0 : room.getRoomStatus(), slots));
         }
 
+        String warning = unalignedPendingCount == 0 ? null
+                : "当天有 %d 笔待审申请的时间与当前排期设置不一致，暂无法标在网格上。申请仍保留，可在「我的预约」查看自己的申请。"
+                        .formatted(unalignedPendingCount);
         return new Board(day.toString(), slotSchema.openLabel(), slotSchema.closeLabel(),
                 slotSchema.unitMinutes(), slotSchema.slotsPerDay(), bookable,
-                hourMarks(day), rows, teacher ? null : buildLimits(userId));
+                hourMarks(day), rows, direct ? null : buildLimits(userId), warning);
     }
 
     /**
      * 当前用户约束快照。用户为空时只给默认阈值，不查信用分。
      *
-     * <p>区分两种"不满足"：{@code blocked} 是提交必被拒（信用低于准入线），
+     * <p>区分两种"不满足"：{@code blocked} 表示当前未满足信用或违规准入条件，
      * 其余阈值（连续时长、人数）只是**转人工**，前端提示口径不能混。
      */
     private Limits buildLimits(Long userId) {
@@ -199,29 +226,31 @@ public class RoomBoardService {
         }
         LocalDate today = LocalDate.now(clock);
         int credit = creditService.scoreOf(userId);
-        boolean blocked = credit < p.baseRuleMinCredit();
-        String reason = blocked
-                ? "信用分 " + credit + " 分，低于准入线 " + p.baseRuleMinCredit() + " 分，暂时无法预约"
-                : null;
+        String reason = null;
+        if (credit < p.baseRuleMinCredit()) {
+            reason = "信用分 " + credit + " 分，低于准入线 " + p.baseRuleMinCredit() + " 分，暂时无法预约";
+        } else if (reservationMapper.countActiveViolation(userId) > 0) {
+            reason = NoActiveViolationRule.REJECTION_MESSAGE;
+        }
         return new Limits(credit, p.midCreditMin(), credit < p.midCreditMin(),
                 p.maxContinuousMinutes(), p.manualReviewHeadcount(), p.autoApproveCredit(),
                 p.midCreditMin(), p.midMaxDurationMinutes(), p.autoApproveDailyLimit(),
                 // "今日已用"按提交日算，与 RuleEngine 的口径保持一致
                 reservationMapper.countAutoPassOnDate(userId,
                         today.atStartOfDay(), today.plusDays(1).atStartOfDay()),
-                blocked, reason);
+                reason != null, reason);
     }
 
     // ====================================================================
 
     private Slot judge(int index, LocalDateTime start, LocalDateTime now,
-                       boolean closed, boolean tooFar, Long userId, Set<Long> students,
+                       String closure, boolean tooFar, Long userId, String role, Set<Long> overridableOwners,
                        Map<Integer, Long> occupied, Map<Long, Reservation> byId,
                        Set<Integer> minePending, Set<Integer> othersPending) {
         String label = start.toLocalTime().format(HH_MM);
 
-        if (closed) {
-            return new Slot(index, label, SlotState.CLOSED.name(), false, "房间维护中");
+        if (closure != null) {
+            return new Slot(index, label, SlotState.CLOSED.name(), false, closure);
         }
         // 可选性必须与后端提交校验同一契约：SlotSchema 拒绝 start < now。
         // 因此这里用**开始时刻**判断，而不是结束时刻 —— 否则 10:01 时 10:00–10:15 会显示可选，
@@ -237,11 +266,14 @@ public class RoomBoardService {
             if (mine) {
                 return new Slot(index, label, SlotState.MINE.name(), false, "我的预约");
             }
-            // 教师可覆盖「尚未开始」的学生预约。这个判断只有后端能做：
-            // 前端拿不到别人的预约状态，"已开始"是硬边界（人可能已经在房间里了）。
-            if (!tooFar && r != null && students.contains(r.getUserId()) && !r.hasStarted(now)) {
-                return new Slot(index, label, SlotState.OCCUPIED.name(), true,
-                        "该时段已有学生预约，提交将覆盖并取消对方");
+            if (!tooFar && r != null && overridableOwners.contains(r.getUserId())) {
+                if (ReservationPolicy.canOverrideTime(role, r, now)) {
+                    return new Slot(index, label, SlotState.OCCUPIED.name(), true,
+                            "该时段已有预约，覆盖将取消对方整笔预约");
+                }
+                if ("TEACHER".equals(role) && r.statusOrNull() == ReservationStatus.APPROVED && !r.hasStarted(now)) {
+                    return new Slot(index, label, SlotState.OCCUPIED.name(), false, "已过教师覆盖截止时间");
+                }
             }
             return new Slot(index, label, SlotState.OCCUPIED.name(), false, null);
         }
@@ -257,13 +289,16 @@ public class RoomBoardService {
         return new Slot(index, label, SlotState.FREE.name(), true, null);
     }
 
-    /** 整点刻度，前端用来画时间轴（每 4 个单元一个）。 */
+    /** 从开放时刻起，每个小时范围内有格子时，标出第一格的实际开始时间。 */
     private List<String> hourMarks(LocalDate day) {
         List<String> marks = new ArrayList<>();
-        LocalTime time = slotSchema.openTime();
-        while (time.isBefore(slotSchema.closeTime())) {
-            marks.add(time.format(HH_MM));
-            time = time.plusHours(1);
+        int lastHour = -1;
+        for (int index = 0; index < slotSchema.slotsPerDay(); index++) {
+            int elapsedHours = index * slotSchema.unitMinutes() / 60;
+            if (elapsedHours != lastHour) {
+                marks.add(slotSchema.startOf(day, index).format(HH_MM));
+                lastHour = elapsedHours;
+            }
         }
         marks.add(slotSchema.closeLabel());
         return marks;

@@ -78,6 +78,8 @@ public class DeviceCommand {
         /** 设备回执失败 */
         FAILED,
         /** 超时未回执 */
-        EXPIRED
+        EXPIRED,
+        /** 日志模拟通道已记录指令 */
+        SIMULATED
     }
 }

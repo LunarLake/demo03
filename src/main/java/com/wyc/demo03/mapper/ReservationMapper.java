@@ -47,9 +47,9 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     Reservation findByIdForUpdate(@Param("id") Long id);
 
     /** 记录取消来源（用户/教师覆盖/管理员）。只在取消路径上调用一次。 */
-    @Update("UPDATE t_reservation SET cancel_source = #{cancelSource} "
+    @Update("UPDATE t_reservation SET cancel_source = #{source}, cancel_actor_id = #{actorId} "
             + "WHERE id = #{id} AND cancel_source IS NULL")
-    int setCancelSource(@Param("id") Long id, @Param("cancelSource") String cancelSource);
+    int recordCancellation(@Param("id") Long id, @Param("source") String source, @Param("actorId") Long actorId);
 
     /** 记录人工审核人与时刻（仅在管理员批准/拒绝后调用）。 */
     @Update("UPDATE t_reservation SET approved_by = #{approvedBy}, approved_at = #{approvedAt} "
@@ -199,6 +199,19 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     List<Long> findOverlappingIdsForUpdate(@Param("roomId") Long roomId, @Param("start") LocalDateTime start,
                                            @Param("end") LocalDateTime end);
 
+    /** 管理取消列表，按开始时间排序。 */
+    @Select("SELECT r.id, r.start_time, r.end_time, u.name AS userName, u.role AS userRole, " + ROOM_NAME_WITH_FALLBACK
+            + " AS roomName FROM t_reservation r JOIN t_user u ON u.id = r.user_id "
+            + "LEFT JOIN t_meeting_room m ON m.id = r.room_id "
+            + "WHERE r.reservation_status = 1 AND r.start_time > #{now} AND u.role IN ('STUDENT', 'TEACHER') "
+            + "ORDER BY r.start_time, r.id")
+    List<Map<String, Object>> findUpcomingManagedReservations(@Param("now") LocalDateTime now);
+
+    @Select("SELECT * FROM t_reservation WHERE room_id = #{roomId} AND reservation_status IN (0, 1, 6) "
+            + "AND start_time < #{end} AND end_time > #{start} ORDER BY start_time, id FOR UPDATE")
+    List<Reservation> findMaintenanceConflicts(@Param("roomId") Long roomId, @Param("start") LocalDateTime start,
+                                                @Param("end") LocalDateTime end);
+
     /** 供管理员查找最近实际使用过的预约。 */
     @Select("SELECT r.id, r.start_time, r.end_time, u.name AS userName, " + ROOM_NAME_WITH_FALLBACK
             + " AS roomName FROM t_reservation r JOIN t_user u ON u.id = r.user_id "
@@ -251,7 +264,7 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     List<Reservation> findByIds(@Param("ids") List<Long> ids);
 
     /** 在指定时间之后有过"已结束"预约的用户（"30 日无爽约"加分的候选集）。 */
-    @Select("SELECT DISTINCT user_id FROM t_reservation "
-            + "WHERE reservation_status = 7 AND closed_at >= #{since}")
+    @Select("SELECT DISTINCT r.user_id FROM t_reservation r JOIN t_user u ON u.id = r.user_id "
+            + "WHERE r.reservation_status = 7 AND r.closed_at >= #{since} AND u.role IN ('STUDENT', 'TEACHER')")
     List<Long> findUsersFinishedSince(@Param("since") LocalDateTime since);
 }
