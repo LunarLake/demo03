@@ -388,6 +388,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         String code = checkinCodeService.issue(id);
         refreshScreen(r);
         audit("ADMIN", AuditLog.Action.APPROVE, id, "人工批准，签到码已签发");
+        notifications.reservationApproved(r);
         return ApproveResult.ok(code);
     }
 
@@ -419,6 +420,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         slotService.release(id);
         checkinCodeService.revoke(id);
         audit("ADMIN", AuditLog.Action.REJECT, id, "人工拒绝：" + message);
+        notifications.reservationRejected(r, message);
     }
 
     // ====================================================================
@@ -588,10 +590,10 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
         LocalDateTime cutoff = now.minusMinutes(slotProperties.getCheckinWindowMinutes());
         List<Reservation> overdue = baseMapper.findCheckinOverdue(cutoff, now);
         int released = 0;
+        String reason = "签到截止仍未签到，已自动释放";
         for (Reservation r : overdue) {
             int moved = baseMapper.transit(r.getId(), ReservationStatus.APPROVED.code(),
-                    ReservationStatus.TIMEOUT_RELEASED.code(), null,
-                    "签到截止仍未签到，已自动释放", now);
+                    ReservationStatus.TIMEOUT_RELEASED.code(), null, reason, now);
             if (moved != 1) {
                 continue;
             }
@@ -602,6 +604,7 @@ public class ReservationServiceImpl extends ServiceImpl<ReservationMapper, Reser
             creditService.adjust(r.getUserId(), CreditLog.Reason.NO_SHOW, null,
                     r.getId(), null, "SYSTEM", "签到截止未签到");
             audit("SYSTEM", AuditLog.Action.RELEASE, r.getId(), "爽约释放");
+            notifications.reservationReleasedForNoShow(r, reason);
             released++;
         }
         return released;

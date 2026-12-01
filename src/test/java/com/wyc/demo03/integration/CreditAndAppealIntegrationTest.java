@@ -19,6 +19,7 @@ import com.wyc.demo03.mapper.ReservationSlotMapper;
 import com.wyc.demo03.mapper.RoomMaintenanceMapper;
 import com.wyc.demo03.service.AppealService;
 import com.wyc.demo03.service.CreditService;
+import com.wyc.demo03.service.NotificationService;
 import com.wyc.demo03.service.ReservationService;
 import com.wyc.demo03.service.RuleConfigService;
 import com.wyc.demo03.service.UserService;
@@ -66,6 +67,7 @@ class CreditAndAppealIntegrationTest {
     @Autowired private Clock clock;
     @Autowired private ReservationService reservationService;
     @Autowired private CreditService creditService;
+    @Autowired private NotificationService notifications;
     @Autowired private AppealService appealService;
     @Autowired private AppealMapper appealMapper;
     @Autowired private RuleConfigService ruleConfigService;
@@ -134,8 +136,8 @@ class CreditAndAppealIntegrationTest {
     // ====================================================================
 
     @Test
-    @DisplayName("爽约扣分只发生一次：调度重复扫描不会重复扣")
-    void noShowDeductsOnlyOnce() {
+    @DisplayName("重复扫描同一笔爽约，只扣分和发通知一次")
+    void noShowDeductsAndNotifiesOnlyOnce() {
         insertOverdue();
 
         reservationService.releaseNoShow(LocalDateTime.now());
@@ -143,6 +145,11 @@ class CreditAndAppealIntegrationTest {
 
         assertEquals(1, countLogs(CreditLog.Reason.NO_SHOW), "同一次爽约只能有一条流水");
         assertEquals(90, score());
+        var notices = notifications.unread(student.getId()).stream()
+                .filter(n -> n.title().equals("预约已超时释放")).toList();
+        assertEquals(1, notices.size());
+        assertTrue(notices.get(0).message().contains("签到截止仍未签到"));
+        assertEquals("/my-reservations?status=2", notices.get(0).destination());
     }
 
     @Test

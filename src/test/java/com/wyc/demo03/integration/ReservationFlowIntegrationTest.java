@@ -147,12 +147,37 @@ class ReservationFlowIntegrationTest {
         var first = reservationService.submit(form(5), student.getId(), "STUDENT");
         var second = reservationService.submit(form(5), student.getId(), "STUDENT");
 
-        assertTrue(reservationService.approve(first.reservationId(), adminId).ok(),
-                "第一笔应批准成功");
+        var approved = reservationService.approve(first.reservationId(), adminId);
+        assertTrue(approved.ok(), "第一笔应批准成功");
 
         assertThrows(SlotConflictException.class,
                 () -> reservationService.approve(second.reservationId(), adminId),
                 "第二笔撞上已占用单元，必须抛冲突异常让事务回滚");
+        assertFalse(reservationService.approve(first.reservationId(), adminId).ok());
+
+        var notices = notifications.unread(student.getId()).stream()
+                .filter(n -> n.title().equals("预约已通过")).toList();
+        assertEquals(1, notices.size(), "只有成功批准的申请才发送通知，重复审批不再发送");
+        var notice = notices.get(0);
+        assertEquals("/my-reservations?status=1", notice.destination());
+        assertTrue(notice.message().contains("门禁屏幕"));
+        assertFalse(notice.message().contains(approved.checkInCode()));
+    }
+
+    @Test
+    void manualRejectionNotifiesApplicantWithReasonOnce() {
+        var pending = reservationService.submit(form(5), student.getId(), "STUDENT");
+        assertEquals(ReservationStatus.PENDING, pending.status());
+
+        reservationService.reject(pending.reservationId(), "请调整参会人数", adminId);
+        assertThrows(IllegalStateException.class,
+                () -> reservationService.reject(pending.reservationId(), "重复驳回", adminId));
+
+        var notices = notifications.unread(student.getId()).stream()
+                .filter(n -> n.title().equals("预约已被驳回")).toList();
+        assertEquals(1, notices.size());
+        assertTrue(notices.get(0).message().contains("请调整参会人数"));
+        assertEquals("/my-reservations?status=2", notices.get(0).destination());
     }
 
     @Test

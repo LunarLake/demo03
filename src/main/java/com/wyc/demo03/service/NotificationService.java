@@ -22,6 +22,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class NotificationService {
     private static final int BATCH_SIZE = 20;
+    private static final String CLOSED_RESERVATIONS = "/my-reservations?status=2";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final NotificationMapper mapper;
@@ -61,17 +62,34 @@ public class NotificationService {
                 .set(Notification::getReadAt, LocalDateTime.now(clock)));
     }
 
+    public void reservationApproved(Reservation reservation) {
+        notifyReservation(reservation, "预约已通过", "请在签到时限内到现场查看门禁屏幕上的签到码并签到。",
+                "/my-reservations?status=1");
+    }
+
+    public void reservationRejected(Reservation reservation, String reason) {
+        notifyReservation(reservation, "预约已被驳回", "原因：" + reason, CLOSED_RESERVATIONS);
+    }
+
+    public void reservationReleasedForNoShow(Reservation reservation, String reason) {
+        notifyReservation(reservation, "预约已超时释放", "原因：" + reason, CLOSED_RESERVATIONS);
+    }
+
     public void reservationCanceled(Reservation reservation, String source, String reason) {
         String title = switch (source) {
             case "TEACHER_OVERRIDE" -> "预约已被教师覆盖";
             case "ADMIN_OVERRIDE" -> "预约已被管理员覆盖";
             default -> "预约已被管理员取消";
         };
+        notifyReservation(reservation, title, "原因：" + reason, CLOSED_RESERVATIONS);
+    }
+
+    private void notifyReservation(Reservation reservation, String title, String detail, String destination) {
         MeetingRoom room = rooms.selectById(reservation.getRoomId());
         String roomName = room == null ? "会议室 #" + reservation.getRoomId() : room.getRoomName();
-        String message = "%s，%s 至 %s。原因：%s".formatted(roomName,
-                TIME.format(reservation.getStartTime()), TIME.format(reservation.getEndTime()), reason);
-        create(reservation.getUserId(), title, message, "/my-reservations?status=2");
+        String message = "%s，%s 至 %s。%s".formatted(roomName,
+                TIME.format(reservation.getStartTime()), TIME.format(reservation.getEndTime()), detail);
+        create(reservation.getUserId(), title, message, destination);
     }
 
     public void appealDecided(Appeal appeal, Appeal.Status status) {
