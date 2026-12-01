@@ -99,7 +99,14 @@ public class DeviceSimulator {
         }
         lastSnapshotPayload = envelope.getPayload();
         String screen = "[SCREEN] " + (envelope.getPayload() == null ? "空闲" : envelope.getPayload());
-        System.out.println(screen);
+        String checkinCode = field(envelope.getPayload(), "code");
+        if (checkinCode == null || checkinCode.isEmpty()) {
+            System.out.println(screen);
+        } else {
+            log.info("[SCREEN] 模拟设备={} 预约编号={} 签到码={} 签到截止={}",
+                    properties.getDeviceCode(), envelope.getReservationId(), checkinCode,
+                    field(envelope.getPayload(), "checkinDeadline"));
+        }
         writeScreen(screen);
     }
 

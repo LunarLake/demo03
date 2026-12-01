@@ -5,7 +5,7 @@ Mosquitto 在 Web 和门禁终端之间转发消息。Web 通过它发送预约�
 | 想做什么 | Web 启动配置 | 需要 Mosquitto 吗 |
 | --- | --- | --- |
 | 先体验预约、审批、申诉 | `local` | 无需安装。门禁动作写入日志 |
-| 没有设备，想看模拟屏幕和回执 | `mqtt-demo` | 无需安装。模拟屏幕写入 `target/simulator/screen.txt` |
+| 没有设备，想看模拟屏幕和回执 | `mqtt-demo` | 无需安装。签到码可在 Web 后端控制台查看 |
 | 接入真实终端或检查局域网通信 | `mqtt-broker` | 需要。下面任选一种安装方式 |
 
 ## 1. Windows 原生安装
@@ -106,7 +106,7 @@ $env:MQTT_PASSWORD = $brokerCredential.GetNetworkCredential().Password
 
 1. 查看 Broker 日志，确认 Web 和终端分别用预期的账号连入。端口检查只验证 TCP，Broker 日志可以确认 MQTT 登录是否成功。
 2. 登录 Web 的「设备管理」，核对房间、设备编码、在线状态和最后心跳时间。终端收到有效快照后，空闲屏幕应显示 `FREE`。
-3. 使用自己的测试设备进行一次正常预约和现场签到，在「设备管理」里核对指令与回执。用 `mqtt-demo` 时可查看 `target/simulator/screen.txt`。
+3. 使用模拟器时，预约已绑定模拟设备的房间。签到窗口开始后，在启动 Web 的控制台搜索 `[SCREEN]` 或 `签到码=`，核对设备编码和预约编号，再将四位码填入网页的签到表单。完整屏幕输出也可在 `target/simulator/screen.txt` 查看。使用真实终端时，在房间屏幕上读取签到码。签到后可在「设备管理」核对指令与回执。
 
 | 现象 | 怎么查 |
 | --- | --- |

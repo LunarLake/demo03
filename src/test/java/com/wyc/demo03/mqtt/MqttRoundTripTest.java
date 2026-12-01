@@ -13,10 +13,13 @@ import com.wyc.demo03.support.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -25,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -112,6 +116,12 @@ class MqttRoundTripTest {
     }
 
     private void snapshot(Long reservationId) {
+        String payload = reservationId == null ? "status=FREE" :
+                "reservation=" + reservationId + ";status=CHECKED_IN;endsAt=" + T0.plusMinutes(5).format(ISO);
+        snapshot(reservationId, payload);
+    }
+
+    private void snapshot(Long reservationId, String payload) {
         MqttEnvelope snapshot = new MqttEnvelope();
         snapshot.setV(1);
         snapshot.setMsgId(java.util.UUID.randomUUID().toString());
@@ -120,8 +130,7 @@ class MqttRoundTripTest {
         snapshot.setReservationId(reservationId);
         snapshot.setIssuedAt(T0.format(ISO));
         snapshot.setExpiresAt(T0.plusMinutes(10).format(ISO));
-        snapshot.setPayload(reservationId == null ? "status=FREE" :
-                "reservation=" + reservationId + ";status=CHECKED_IN;endsAt=" + T0.plusMinutes(5).format(ISO));
+        snapshot.setPayload(payload);
         snapshot.setHmac(snapshot.sign(SECRET));
         gateway.publish(MqttTopics.snapshot(DEVICE_CODE), toJson(snapshot), 1, true);
     }
@@ -131,6 +140,22 @@ class MqttRoundTripTest {
     }
 
     // ====================================================================
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("模拟屏幕收到签到码后在控制台明确显示")
+    void checkinCodeAppearsInSimulatorConsole(CapturedOutput output) throws IOException {
+        snapshot(null);
+        assertFalse(output.getOut().contains("签到码="));
+
+        String deadline = T0.plusMinutes(5).format(ISO);
+        snapshot(42L, "reservation=42;status=APPROVED;endsAt=" + T0.plusMinutes(15).format(ISO)
+                + ";checkinDeadline=" + deadline + ";code=0482");
+
+        assertTrue(output.getOut().contains("[SCREEN] 模拟设备=" + DEVICE_CODE
+                + " 预约编号=42 签到码=0482 签到截止=" + deadline));
+        assertTrue(Files.readString(screenDir.resolve("screen.txt")).contains(";code=0482"));
+    }
 
     @Test
     @DisplayName("正常链路：发布开锁 → 模拟器执行 → 回执 OK → 后端结算 ACKED")
